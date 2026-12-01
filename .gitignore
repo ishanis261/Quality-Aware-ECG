@@ -1,0 +1,40 @@
+# Virtual environments
+.venv/
+venv/
+env/
+
+# Python bytecode & cache
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+
+# Environment variables & secret files
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+secrets.json
+secrets.yaml
+secrets.yml
+
+# Jupyter Notebook checkpoints
+.ipynb_checkpoints/
+
+# IDE & editor settings
+.vscode/
+.idea/
+
+# OS-generated files
+Thumbs.db
+.DS_Store
+
+# Temporary files & logs
+*.log
+logs/
+*.tmp
+*.temp
+*.swp
+*.swo
+*~

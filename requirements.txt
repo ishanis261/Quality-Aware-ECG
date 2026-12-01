@@ -1,0 +1,4 @@
+# Identified from the project's .venv environment (no source code files exist in the workspace yet)
+# ECG signal processing & PhysioNet data utilities (also installs numpy, pandas, scipy, matplotlib, scikit-learn, PyWavelets, etc.)
+neurokit2>=0.3.0,<0.4.0
+wfdb>=5.10.0,<6.0.0
