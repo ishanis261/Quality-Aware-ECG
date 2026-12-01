@@ -38,3 +38,8 @@ logs/
 *.swp
 *.swo
 *~
+
+data/
+venv/
+__pycache__/
+*.pyc
