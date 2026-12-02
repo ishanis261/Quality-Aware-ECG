@@ -1,1 +1,2 @@
 # Quality-Aware 12-Lead ECG Feature Extraction and Reliability-Guided Cardiac Abnormality Detection
+Problem Statement: ECG signals can be noisy or distorted, which can make the features extracted from them inaccurate. However, most ECG classification models treat all extracted features as equally reliable. This can lead to incorrect or uncertain detection of cardiac abnormalities.
