@@ -23,9 +23,11 @@ from utils.ecg_demo_data import (
     ClinicalFeaturesContract,
     ECGRecordingContract,
     LIMB_LEADS,
+    ModelResultsContract,
     PRECORDIAL_LEADS,
     ReliabilityAnalysisContract,
     generate_demo_clinical_features,
+    generate_demo_model_results,
     generate_demo_reliability_analysis,
     generate_synthetic_12_lead_ecg,
 )
@@ -70,7 +72,13 @@ def apply_subtle_card_shadows() -> None:
         [class*="st-key-reliability_breakdown_card"],
         [class*="st-key-reliability_lead_card"],
         [class*="st-key-reliability_feature_card"],
-        [class*="st-key-reliability_table_card"] {
+        [class*="st-key-reliability_table_card"],
+        [class*="st-key-model_card_"],
+        [class*="st-key-model_prob_card"],
+        [class*="st-key-model_bench_card"],
+        [class*="st-key-model_cm_card"],
+        [class*="st-key-model_explain_card_"],
+        [class*="st-key-model_table_card"] {
             box-shadow: 0 1px 4px rgba(15, 45, 82, 0.08);
         }
         </style>
@@ -233,6 +241,12 @@ def get_demo_clinical_features() -> ClinicalFeaturesContract:
 def get_demo_reliability_analysis() -> ReliabilityAnalysisContract:
     """Return cached Stage 5 placeholder signal quality & reliability payload."""
     return generate_demo_reliability_analysis()
+
+
+@st.cache_data
+def get_demo_model_results() -> ModelResultsContract:
+    """Return cached Stage 6 placeholder model predictions & benchmarks."""
+    return generate_demo_model_results()
 
 
 def _configure_ecg_axes(
@@ -779,6 +793,245 @@ def build_feature_reliability_figure(
     fig.update_layout(
         height=360,
         margin=dict(l=140, r=30, t=35, b=45),
+        paper_bgcolor="rgba(0, 0, 0, 0)",
+        plot_bgcolor="rgba(0, 0, 0, 0)",
+    )
+    return fig
+
+
+_MODEL_COLORS: dict[str, str] = {
+    "Conventional ML (RF / XGBoost)": "#60A5FA",
+    "Standard 1D-CNN (Waveform Only)": "#F59E0B",
+    "Reliability-Guided Hybrid (Proposed)": "#2DD4BF",
+}
+
+
+def build_class_probability_figure(results: ModelResultsContract) -> go.Figure:
+    """Build grouped bar chart comparing class probabilities across all 3 models."""
+    prob_df = results["class_probabilities"]
+    classes = prob_df["Class"].tolist()
+    descriptions = prob_df["Description"].tolist()
+
+    fig = go.Figure()
+    for model_name, color in _MODEL_COLORS.items():
+        fig.add_trace(
+            go.Bar(
+                x=classes,
+                y=prob_df[model_name],
+                name=model_name,
+                marker_color=color,
+                customdata=descriptions,
+                hovertemplate=(
+                    f"<b>{model_name}</b><br>"
+                    "Class: %{x} (%{customdata})<br>"
+                    "Probability: %{y:.2f}<extra></extra>"
+                ),
+            )
+        )
+
+    fig.update_xaxes(title_text="PTB-XL Diagnostic Superclass")
+    fig.update_yaxes(
+        title_text="Predicted Probability",
+        range=[0.0, 1.05],
+        gridcolor="rgba(148, 163, 184, 0.15)",
+    )
+    fig.update_layout(
+        barmode="group",
+        height=370,
+        margin=dict(l=55, r=20, t=45, b=50),
+        legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1.0),
+        paper_bgcolor="rgba(0, 0, 0, 0)",
+        plot_bgcolor="rgba(0, 0, 0, 0)",
+        hovermode="x unified",
+    )
+    return fig
+
+
+def build_benchmark_performance_figure(results: ModelResultsContract) -> go.Figure:
+    """Build grouped bar chart comparing benchmark evaluation metrics."""
+    bench_df = results["benchmark_metrics"]
+    metric_cols = [
+        "Accuracy",
+        "Macro F1-Score",
+        "AUROC",
+        "Sensitivity (Recall)",
+        "Specificity",
+    ]
+
+    fig = go.Figure()
+    for _, row in bench_df.iterrows():
+        model_name = str(row["Model"])
+        values = [float(row[m]) for m in metric_cols]
+        fig.add_trace(
+            go.Bar(
+                x=metric_cols,
+                y=values,
+                name=model_name,
+                marker_color=_MODEL_COLORS.get(model_name, "#2DD4BF"),
+                text=[f"{v:.2f}" for v in values],
+                textposition="outside",
+                hovertemplate=(
+                    f"<b>{model_name}</b><br>"
+                    "Metric: %{x}<br>"
+                    "Score: %{y:.2f}<extra></extra>"
+                ),
+            )
+        )
+
+    fig.update_xaxes(title_text="Evaluation Metric")
+    fig.update_yaxes(
+        title_text="Score (0.00–1.00)",
+        range=[0.65, 1.06],
+        gridcolor="rgba(148, 163, 184, 0.15)",
+    )
+    fig.update_layout(
+        barmode="group",
+        height=370,
+        margin=dict(l=55, r=20, t=45, b=50),
+        legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1.0),
+        paper_bgcolor="rgba(0, 0, 0, 0)",
+        plot_bgcolor="rgba(0, 0, 0, 0)",
+        hovermode="x unified",
+    )
+    return fig
+
+
+def build_confusion_matrix_figure(results: ModelResultsContract) -> go.Figure:
+    """Build interactive 5x5 confusion matrix heatmap for the Proposed Model."""
+    classes = results["superclasses"]
+    desc_map = results["superclass_descriptions"]
+    cm = np.asarray(results["confusion_matrix"], dtype=int)
+    row_totals = cm.sum(axis=1, keepdims=True)
+    pct_matrix = np.where(row_totals > 0, (cm / row_totals) * 100.0, 0.0)
+
+    text_matrix = [
+        [f"{cm[i, j]}<br>({pct_matrix[i, j]:.0f}%)" for j in range(len(classes))]
+        for i in range(len(classes))
+    ]
+    hover_matrix = [
+        [
+            f"True: <b>{classes[i]}</b> ({desc_map[classes[i]]})<br>"
+            f"Predicted: <b>{classes[j]}</b> ({desc_map[classes[j]]})<br>"
+            f"Count: {cm[i, j]} ({pct_matrix[i, j]:.1f}%)"
+            for j in range(len(classes))
+        ]
+        for i in range(len(classes))
+    ]
+
+    fig = go.Figure(
+        go.Heatmap(
+            z=pct_matrix,
+            x=classes,
+            y=classes,
+            text=text_matrix,
+            texttemplate="%{text}",
+            customdata=hover_matrix,
+            hovertemplate="%{customdata}<extra></extra>",
+            colorscale=[
+                [0.0, "rgba(15, 45, 82, 0.25)"],
+                [0.5, "#0D9488"],
+                [1.0, "#2DD4BF"],
+            ],
+            zmin=0.0,
+            zmax=100.0,
+            xgap=4,
+            ygap=4,
+            colorbar={"title": "Row %"},
+        )
+    )
+    fig.update_xaxes(title_text="Predicted Superclass", side="bottom")
+    fig.update_yaxes(title_text="True Superclass", autorange="reversed")
+    fig.update_layout(
+        height=380,
+        margin=dict(l=70, r=25, t=25, b=55),
+        paper_bgcolor="rgba(0, 0, 0, 0)",
+        plot_bgcolor="rgba(0, 0, 0, 0)",
+    )
+    return fig
+
+
+def build_feature_attribution_figure(results: ModelResultsContract) -> go.Figure:
+    """Build SHAP-style feature attribution chart colored by reliability tier."""
+    df = results["feature_attributions"].sort_values(
+        by="Attribution Weight", ascending=True
+    )
+    colors = [_RELIABILITY_TIER_COLORS[t] for t in df["Reliability Tier"]]
+    customdata = np.stack(
+        [
+            df["Reliability Score"].to_numpy(),
+            df["Reliability Tier"].to_numpy(),
+            df["Gating Status"].to_numpy(),
+        ],
+        axis=-1,
+    )
+
+    fig = go.Figure(
+        go.Bar(
+            x=df["Attribution Weight"],
+            y=df["Feature"],
+            orientation="h",
+            marker_color=colors,
+            customdata=customdata,
+            text=[f"{w:.2f}" for w in df["Attribution Weight"]],
+            textposition="outside",
+            hovertemplate=(
+                "<b>%{y}</b><br>"
+                "Attribution Weight: %{x:.2f}<br>"
+                "Reliability: %{customdata[0]:.2f} (%{customdata[1]})<br>"
+                "Status: %{customdata[2]}<extra></extra>"
+            ),
+            showlegend=False,
+        )
+    )
+    fig.update_xaxes(
+        title_text="Normalized Attribution Weight",
+        range=[0.0, 0.35],
+        gridcolor="rgba(148, 163, 184, 0.15)",
+    )
+    fig.update_yaxes(title_text=None)
+    fig.update_layout(
+        height=340,
+        margin=dict(l=175, r=30, t=25, b=45),
+        paper_bgcolor="rgba(0, 0, 0, 0)",
+        plot_bgcolor="rgba(0, 0, 0, 0)",
+    )
+    return fig
+
+
+def build_lead_attribution_figure(results: ModelResultsContract) -> go.Figure:
+    """Build Grad-CAM style 12-lead importance chart colored by lead quality."""
+    df = results["lead_attributions"]
+    colors = [_RELIABILITY_TIER_COLORS[t] for t in df["Reliability Tier"]]
+    customdata = np.stack(
+        [df["Lead Quality Score"].to_numpy(), df["Reliability Tier"].to_numpy()],
+        axis=-1,
+    )
+
+    fig = go.Figure(
+        go.Bar(
+            x=df["Lead"],
+            y=df["Attention Weight"],
+            marker_color=colors,
+            customdata=customdata,
+            text=[f"{w:.2f}" for w in df["Attention Weight"]],
+            textposition="outside",
+            hovertemplate=(
+                "<b>%{x}</b><br>"
+                "Attention Weight: %{y:.2f}<br>"
+                "Lead SQI: %{customdata[0]:.2f} (%{customdata[1]})<extra></extra>"
+            ),
+            showlegend=False,
+        )
+    )
+    fig.update_xaxes(title_text="ECG Lead")
+    fig.update_yaxes(
+        title_text="Normalized Lead Importance",
+        range=[0.0, 0.23],
+        gridcolor="rgba(148, 163, 184, 0.15)",
+    )
+    fig.update_layout(
+        height=340,
+        margin=dict(l=55, r=20, t=25, b=45),
         paper_bgcolor="rgba(0, 0, 0, 0)",
         plot_bgcolor="rgba(0, 0, 0, 0)",
     )
@@ -1491,34 +1744,187 @@ def render_reliability_analysis_page(page: PageConfig) -> None:
             )
 
 
-def render_placeholder_page(page: PageConfig) -> None:
-    """Render a consistent, structured empty-state layout for future pages."""
+def render_model_results_page(page: PageConfig) -> None:
+    """Render the Stage 6 Model Results and Prediction Dashboard page."""
+    results = get_demo_model_results()
+    pred_df = results["model_predictions"]
+    summary_df = results["summary_table"]
+
     title_col, status_col = st.columns([3, 1], vertical_alignment="center")
     with title_col:
         st.subheader(page.name, icon=page.icon, anchor=False)
         st.caption(page.subtitle)
     with status_col:
         with st.container(horizontal=True, horizontal_alignment="right"):
-            st.badge("Placeholder · Future Integration", icon=":material/pending:", color="blue")
+            st.badge("Research Prototype (Non-Diagnostic)", icon=":material/science:", color="orange")
+            if results["is_synthetic"]:
+                st.badge("Demonstration Data", icon=":material/neurology:", color="blue")
 
-    with st.container(border=True, key=f"empty_state_{page.slug}"):
-        st.markdown(f"**{page.icon} Module status: Awaiting integration**")
-        st.write(page.empty_state_note)
+    st.warning(
+        "**Research Prototype (Non-Diagnostic) & Demonstration Data Only:** All model "
+        "predictions, superclass probabilities, benchmark metrics, and attribution weights "
+        "below are synthetic placeholders (`is_synthetic=True`). This system is NOT intended "
+        "for clinical diagnosis. Member 2's trained pipelines will connect in Stage 8.",
+        title="Demonstration Data & Non-Diagnostic Notice",
+        icon=":material/warning:",
+    )
+
+    # Top 3-Column Model Comparison Cards.
+    st.markdown("#### Model prediction comparison")
+    card_cols = st.columns(3, gap="medium")
+    for idx, (col, (_, row)) in enumerate(zip(card_cols, pred_df.iterrows())):
+        model_name = str(row["Model"])
+        pred_class = str(row["Predicted Class"])
+        pred_desc = str(row["Predicted Description"])
+        conf = float(row["Confidence Score"])
+        auroc = float(row["AUROC"])
+        f1 = float(row["Macro F1-Score"])
+        is_proposed = "Proposed" in model_name
+
+        with col:
+            with st.container(border=True, height="stretch", key=f"model_card_{idx}"):
+                with st.container(horizontal=True, horizontal_alignment="distribute", vertical_alignment="center"):
+                    st.markdown(f"**{model_name}**")
+                    st.badge(
+                        f"AUROC {auroc:.2f} · F1 {f1:.2f}",
+                        color="green" if is_proposed else "blue",
+                    )
+
+                st.metric(
+                    label="Predicted Superclass",
+                    value=f"{pred_class} ({pred_desc})",
+                    delta=f"Confidence: {conf * 100:.0f}% · {row['Reliability Gate']}",
+                    delta_color="off",
+                    border=False,
+                )
+                st.caption(str(row["Notes"]))
+
+    st.info(
+        results["reliability_adjustment_note"],
+        title="Reliability-Adjusted Confidence Summary",
+        icon=":material/verified_user:",
+    )
 
     st.space("small")
 
-    left_col, right_col = st.columns(2, gap="medium")
-    with left_col:
-        with st.container(border=True, height="stretch", key=f"preview_left_{page.slug}"):
-            st.markdown("**:material/tune: Planned controls & inputs**")
-            for item in page.planned_inputs:
-                st.markdown(f"- {item}")
+    # Row 1 of Interactive Plotly Charts: Class Probabilities & Benchmark Metrics.
+    prob_col, bench_col = st.columns(2, gap="medium")
+    with prob_col:
+        with st.container(border=True, height="stretch", key="model_prob_card"):
+            st.markdown("**:material/bar_chart: Class probability comparison (PTB-XL superclasses)**")
+            st.caption("Predicted probability across NORM, MI, STTC, CD, and HYP for all three pipelines.")
+            prob_fig = build_class_probability_figure(results)
+            st.plotly_chart(
+                prob_fig,
+                width="stretch",
+                theme="streamlit",
+                key="model_prob_plotly_chart",
+                alt="Grouped bar chart comparing class probabilities across three ECG models",
+            )
 
-    with right_col:
-        with st.container(border=True, height="stretch", key=f"preview_right_{page.slug}"):
-            st.markdown("**:material/assessment: Planned visualization panels**")
-            for item in page.planned_outputs:
-                st.markdown(f"- {item}")
+    with bench_col:
+        with st.container(border=True, height="stretch", key="model_bench_card"):
+            st.markdown("**:material/analytics: Benchmark evaluation performance**")
+            st.caption("Comparison of Accuracy, Macro F1-Score, AUROC, Sensitivity, and Specificity.")
+            bench_fig = build_benchmark_performance_figure(results)
+            st.plotly_chart(
+                bench_fig,
+                width="stretch",
+                theme="streamlit",
+                key="model_bench_plotly_chart",
+                alt="Grouped bar chart comparing benchmark evaluation metrics across three ECG models",
+            )
+
+    st.space("small")
+
+    # Row 2: Confusion Matrix Heatmap & Explainability / Feature Attribution Panel.
+    cm_col, explain_col = st.columns([1.05, 1.35], gap="medium")
+    with cm_col:
+        with st.container(border=True, height="stretch", key="model_cm_card"):
+            st.markdown("**:material/grid_view: Confusion matrix (Reliability-Guided Model)**")
+            st.caption("Sample 5×5 evaluation matrix across PTB-XL diagnostic superclasses.")
+            cm_fig = build_confusion_matrix_figure(results)
+            st.plotly_chart(
+                cm_fig,
+                width="stretch",
+                theme="streamlit",
+                key="model_cm_plotly_chart",
+                alt="5x5 confusion matrix heatmap for the Reliability-Guided Hybrid ECG model",
+            )
+
+    with explain_col:
+        with st.container(border=True, height="stretch", key="model_explain_card_main"):
+            hdr_exp, mode_exp = st.columns([1.2, 1.2], vertical_alignment="center")
+            with hdr_exp:
+                st.markdown("**:material/insights: Explainability & attribution**")
+            with mode_exp:
+                explain_mode = st.segmented_control(
+                    "Attribution view",
+                    options=["Feature Attributions (SHAP)", "Lead Importance (Grad-CAM)"],
+                    default="Feature Attributions (SHAP)",
+                    label_visibility="collapsed",
+                    key="model_explain_mode",
+                )
+                if explain_mode is None:
+                    explain_mode = "Feature Attributions (SHAP)"
+
+            if explain_mode == "Feature Attributions (SHAP)":
+                st.caption(
+                    "High-reliability features (teal) drive the prediction while low-reliability "
+                    "noisy ST features (red) are attenuated by the reliability gate."
+                )
+                exp_fig = build_feature_attribution_figure(results)
+                alt_text = "Horizontal bar chart of SHAP-style feature attribution weights colored by reliability tier"
+            else:
+                st.caption(
+                    "Lead-level importance weights showing clean leads (Lead II, I, V6) prioritized "
+                    "over artifact-affected V2."
+                )
+                exp_fig = build_lead_attribution_figure(results)
+                alt_text = "Bar chart of Grad-CAM style 12-lead importance weights colored by lead quality"
+
+            st.plotly_chart(
+                exp_fig,
+                width="stretch",
+                theme="streamlit",
+                key="model_explain_plotly_chart",
+                alt=alt_text,
+            )
+
+    st.space("small")
+
+    # Summary Comparison Table + CSV Export.
+    with st.container(border=True, key="model_table_card"):
+        tbl_hdr, dl_col = st.columns([3, 1], vertical_alignment="center")
+        with tbl_hdr:
+            st.markdown("**:material/table_chart: Model comparison summary table**")
+            st.caption("Consolidated per-record predictions, reliability gating status, and benchmark metrics.")
+        with dl_col:
+            csv_bytes = summary_df.to_csv(index=False).encode("utf-8")
+            with st.container(horizontal=True, horizontal_alignment="right"):
+                st.download_button(
+                    "Export CSV",
+                    data=csv_bytes,
+                    file_name="synthetic_model_comparison_summary.csv",
+                    mime="text/csv",
+                    icon=":material/download:",
+                    key="model_csv_download",
+                )
+
+        st.dataframe(
+            summary_df,
+            hide_index=True,
+            width="stretch",
+            column_config={
+                "Confidence Score": st.column_config.NumberColumn(format="%.2f"),
+                "Accuracy": st.column_config.NumberColumn(format="%.2f"),
+                "Macro F1-Score": st.column_config.NumberColumn(format="%.2f"),
+                "AUROC": st.column_config.NumberColumn(format="%.2f"),
+                "Sensitivity (Recall)": st.column_config.NumberColumn(format="%.2f"),
+                "Specificity": st.column_config.NumberColumn(format="%.2f"),
+            },
+            alt="Summary comparison table of Conventional ML, Standard 1D-CNN, and Reliability-Guided Hybrid models",
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -1543,7 +1949,7 @@ def main() -> None:
     elif active_page.name == "Reliability Analysis":
         render_reliability_analysis_page(active_page)
     else:
-        render_placeholder_page(active_page)
+        render_model_results_page(active_page)
 
 
 if __name__ == "__main__":

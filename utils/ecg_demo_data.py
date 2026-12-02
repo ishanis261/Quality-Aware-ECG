@@ -88,6 +88,22 @@ class ReliabilityAnalysisContract(TypedDict):
     is_synthetic: bool
 
 
+class ModelResultsContract(TypedDict):
+    """Standardized model prediction & benchmark payload for Stage 6/8."""
+
+    superclasses: list[str]
+    superclass_descriptions: dict[str, str]
+    model_predictions: pd.DataFrame
+    class_probabilities: pd.DataFrame
+    benchmark_metrics: pd.DataFrame
+    confusion_matrix: list[list[int]]
+    feature_attributions: pd.DataFrame
+    lead_attributions: pd.DataFrame
+    reliability_adjustment_note: str
+    summary_table: pd.DataFrame
+    is_synthetic: bool
+
+
 HIGH_RELIABILITY_THRESHOLD = 0.80
 MODERATE_RELIABILITY_THRESHOLD = 0.55
 
@@ -372,5 +388,166 @@ def generate_demo_reliability_analysis() -> ReliabilityAnalysisContract:
         "lead_quality": lead_quality,
         "high_threshold": HIGH_RELIABILITY_THRESHOLD,
         "moderate_threshold": MODERATE_RELIABILITY_THRESHOLD,
+        "is_synthetic": True,
+    }
+
+
+def generate_demo_model_results() -> ModelResultsContract:
+    """Return structured placeholder model outputs and benchmarks (Stage 6).
+
+    Covers Conventional ML, Standard 1D-CNN, and the Proposed Reliability-Guided
+    Hybrid Model across the five PTB-XL diagnostic superclasses so Member 2's
+    trained pipelines can swap straight in during Stage 8.
+    """
+    superclasses = ["NORM", "MI", "STTC", "CD", "HYP"]
+    superclass_descriptions = {
+        "NORM": "Normal ECG",
+        "MI": "Myocardial Infarction",
+        "STTC": "ST/T Change",
+        "CD": "Conduction Disturbance",
+        "HYP": "Hypertrophy",
+    }
+
+    conv_name = "Conventional ML (RF / XGBoost)"
+    cnn_name = "Standard 1D-CNN (Waveform Only)"
+    hybrid_name = "Reliability-Guided Hybrid (Proposed)"
+
+    # Per-model probabilities summing to 1.00 across the 5 superclasses.
+    class_probabilities = pd.DataFrame(
+        [
+            ("NORM", "Normal ECG", 0.31, 0.68, 0.89),
+            ("MI", "Myocardial Infarction", 0.05, 0.06, 0.02),
+            ("STTC", "ST/T Change", 0.54, 0.18, 0.05),
+            ("CD", "Conduction Disturbance", 0.06, 0.05, 0.02),
+            ("HYP", "Hypertrophy", 0.04, 0.03, 0.02),
+        ],
+        columns=["Class", "Description", conv_name, cnn_name, hybrid_name],
+    )
+
+    benchmark_metrics = pd.DataFrame(
+        [
+            (conv_name, 0.84, 0.79, 0.88, 0.80, 0.89),
+            (cnn_name, 0.89, 0.85, 0.92, 0.86, 0.92),
+            (hybrid_name, 0.93, 0.90, 0.96, 0.91, 0.95),
+        ],
+        columns=[
+            "Model",
+            "Accuracy",
+            "Macro F1-Score",
+            "AUROC",
+            "Sensitivity (Recall)",
+            "Specificity",
+        ],
+    )
+
+    model_predictions = pd.DataFrame(
+        [
+            {
+                "Model": conv_name,
+                "Predicted Class": "STTC",
+                "Predicted Description": "ST/T Change",
+                "Confidence Score": 0.54,
+                "AUROC": 0.88,
+                "Macro F1-Score": 0.79,
+                "Reliability Gate": "Unweighted",
+                "Notes": "Pulled toward STTC by unweighted V2/V3 ST deviation (+0.13 mV) despite low lead quality.",
+            },
+            {
+                "Model": cnn_name,
+                "Predicted Class": "NORM",
+                "Predicted Description": "Normal ECG",
+                "Confidence Score": 0.68,
+                "AUROC": 0.92,
+                "Macro F1-Score": 0.85,
+                "Reliability Gate": "None (Waveform-only)",
+                "Notes": "Correctly leans NORM from multi-lead rhythm context, with moderate uncertainty from V2 artifact.",
+            },
+            {
+                "Model": hybrid_name,
+                "Predicted Class": "NORM",
+                "Predicted Description": "Normal ECG",
+                "Confidence Score": 0.89,
+                "AUROC": 0.96,
+                "Macro F1-Score": 0.90,
+                "Reliability Gate": "Active (SQI-weighted)",
+                "Notes": "Down-weighted low-reliability ST deviation (0.52) and V2 artifact (0.51), yielding high-confidence NORM.",
+            },
+        ]
+    )
+
+    # Sample 5x5 confusion matrix for the Proposed Reliability-Guided Model (rows=True, cols=Predicted).
+    confusion_matrix = [
+        [432, 6, 11, 5, 4],
+        [9, 214, 10, 4, 3],
+        [12, 8, 208, 4, 5],
+        [6, 3, 5, 198, 3],
+        [5, 4, 6, 3, 140],
+    ]
+
+    # SHAP-style feature attribution weights illustrating reliability gating.
+    feature_attributions = pd.DataFrame(
+        [
+            ("Beat Morphology Consistency", 0.28, 0.94, "High", "High-Reliability Driver"),
+            ("QRS Duration (98 ms)", 0.22, 0.92, "High", "High-Reliability Driver"),
+            ("Lead II R-Peak (1.12 mV)", 0.19, 0.96, "High", "High-Reliability Driver"),
+            ("PR Interval (160 ms)", 0.14, 0.84, "High", "High-Reliability Driver"),
+            ("Heart Rate (78 BPM)", 0.10, 0.97, "High", "High-Reliability Driver"),
+            ("QTc Interval (456 ms)", 0.05, 0.74, "Moderate", "Moderately Weighted"),
+            ("ST Deviation (V2, +0.13 mV)", 0.02, 0.52, "Low", "Attenuated by Reliability Gate"),
+        ],
+        columns=[
+            "Feature",
+            "Attribution Weight",
+            "Reliability Score",
+            "Reliability Tier",
+            "Gating Status",
+        ],
+    )
+
+    # Grad-CAM / lead-attention importance weights paired with lead quality.
+    lead_attributions = pd.DataFrame(
+        [
+            ("Lead I", 0.11, 0.92, "High"),
+            ("Lead II", 0.18, 0.96, "High"),
+            ("Lead III", 0.05, 0.76, "Moderate"),
+            ("aVR", 0.09, 0.90, "High"),
+            ("aVL", 0.04, 0.68, "Moderate"),
+            ("aVF", 0.10, 0.89, "High"),
+            ("V1", 0.05, 0.74, "Moderate"),
+            ("V2", 0.02, 0.51, "Low"),
+            ("V3", 0.08, 0.85, "High"),
+            ("V4", 0.09, 0.82, "High"),
+            ("V5", 0.08, 0.79, "Moderate"),
+            ("V6", 0.11, 0.91, "High"),
+        ],
+        columns=["Lead", "Attention Weight", "Lead Quality Score", "Reliability Tier"],
+    )
+
+    reliability_adjustment_note = (
+        "Reliability-adjusted confidence: **ST-Segment Deviation (reliability 0.52)** and "
+        "**Lead V2 (SQI 0.51, localized motion artifact)** were automatically down-weighted, "
+        "preventing false-positive STTC escalation and raising NORM confidence from 0.68 (Standard CNN) to 0.89."
+    )
+
+    summary_table = model_predictions[
+        [
+            "Model",
+            "Predicted Class",
+            "Confidence Score",
+            "Reliability Gate",
+        ]
+    ].merge(benchmark_metrics, on="Model")
+
+    return {
+        "superclasses": superclasses,
+        "superclass_descriptions": superclass_descriptions,
+        "model_predictions": model_predictions,
+        "class_probabilities": class_probabilities,
+        "benchmark_metrics": benchmark_metrics,
+        "confusion_matrix": confusion_matrix,
+        "feature_attributions": feature_attributions,
+        "lead_attributions": lead_attributions,
+        "reliability_adjustment_note": reliability_adjustment_note,
+        "summary_table": summary_table,
         "is_synthetic": True,
     }
