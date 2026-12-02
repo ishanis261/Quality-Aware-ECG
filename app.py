@@ -24,7 +24,9 @@ from utils.ecg_demo_data import (
     ECGRecordingContract,
     LIMB_LEADS,
     PRECORDIAL_LEADS,
+    ReliabilityAnalysisContract,
     generate_demo_clinical_features,
+    generate_demo_reliability_analysis,
     generate_synthetic_12_lead_ecg,
 )
 
@@ -62,7 +64,13 @@ def apply_subtle_card_shadows() -> None:
         [class*="st-key-feature_kpi_card_"],
         [class*="st-key-feature_global_card"],
         [class*="st-key-feature_chart_card"],
-        [class*="st-key-feature_table_card"] {
+        [class*="st-key-feature_table_card"],
+        [class*="st-key-reliability_gauge_card"],
+        [class*="st-key-reliability_kpi_card_"],
+        [class*="st-key-reliability_breakdown_card"],
+        [class*="st-key-reliability_lead_card"],
+        [class*="st-key-reliability_feature_card"],
+        [class*="st-key-reliability_table_card"] {
             box-shadow: 0 1px 4px rgba(15, 45, 82, 0.08);
         }
         </style>
@@ -219,6 +227,12 @@ def get_demo_ecg_recording() -> ECGRecordingContract:
 def get_demo_clinical_features() -> ClinicalFeaturesContract:
     """Return cached Stage 4 placeholder clinical features payload."""
     return generate_demo_clinical_features(st_threshold_mv=0.10)
+
+
+@st.cache_data
+def get_demo_reliability_analysis() -> ReliabilityAnalysisContract:
+    """Return cached Stage 5 placeholder signal quality & reliability payload."""
+    return generate_demo_reliability_analysis()
 
 
 def _configure_ecg_axes(
@@ -519,6 +533,254 @@ def build_feature_comparison_figure(
         paper_bgcolor="rgba(0, 0, 0, 0)",
         plot_bgcolor="rgba(0, 0, 0, 0)",
         hovermode="x unified",
+    )
+    return fig
+
+
+_RELIABILITY_TIER_COLORS: dict[str, str] = {
+    "High": "#2DD4BF",
+    "Moderate": "#F59E0B",
+    "Low": "#F43F5E",
+}
+
+
+def build_overall_sqi_gauge(
+    overall_sqi: float,
+    high_threshold: float,
+    moderate_threshold: float,
+) -> go.Figure:
+    """Build a dark-mode-compatible Plotly gauge for the overall SQI score."""
+    if overall_sqi >= high_threshold:
+        bar_color = _RELIABILITY_TIER_COLORS["High"]
+    elif overall_sqi >= moderate_threshold:
+        bar_color = _RELIABILITY_TIER_COLORS["Moderate"]
+    else:
+        bar_color = _RELIABILITY_TIER_COLORS["Low"]
+
+    fig = go.Figure(
+        go.Indicator(
+            mode="gauge+number",
+            value=overall_sqi,
+            number={"valueformat": ".2f", "suffix": " / 1.00", "font": {"size": 26}},
+            title={"text": "Overall Signal Quality Index (SQI)", "font": {"size": 14}},
+            gauge={
+                "axis": {"range": [0.0, 1.0], "tickwidth": 1},
+                "bar": {"color": bar_color, "thickness": 0.72},
+                "bgcolor": "rgba(148, 163, 184, 0.08)",
+                "borderwidth": 1,
+                "bordercolor": "rgba(148, 163, 184, 0.25)",
+                "steps": [
+                    {"range": [0.0, moderate_threshold], "color": "rgba(244, 63, 94, 0.16)"},
+                    {
+                        "range": [moderate_threshold, high_threshold],
+                        "color": "rgba(245, 158, 11, 0.16)",
+                    },
+                    {"range": [high_threshold, 1.0], "color": "rgba(45, 212, 191, 0.16)"},
+                ],
+                "threshold": {
+                    "line": {"color": "#2DD4BF", "width": 2.5},
+                    "thickness": 0.8,
+                    "value": high_threshold,
+                },
+            },
+        )
+    )
+    fig.update_layout(
+        height=230,
+        margin=dict(l=20, r=20, t=42, b=10),
+        paper_bgcolor="rgba(0, 0, 0, 0)",
+        plot_bgcolor="rgba(0, 0, 0, 0)",
+    )
+    return fig
+
+
+def build_lead_quality_figure(
+    reliability_payload: ReliabilityAnalysisContract,
+    chart_mode: str,
+) -> go.Figure:
+    """Build a 12-lead signal quality bar chart or 2x6 clinical heatmap."""
+    lead_df = reliability_payload["lead_quality"]
+    high_thr = float(reliability_payload["high_threshold"])
+    mod_thr = float(reliability_payload["moderate_threshold"])
+
+    fig = go.Figure()
+    if chart_mode == "Bar Chart":
+        colors = [
+            _RELIABILITY_TIER_COLORS[tier] for tier in lead_df["Reliability Tier"]
+        ]
+        customdata = np.stack(
+            [
+                lead_df["Reliability Tier"].to_numpy(),
+                lead_df["SNR (dB)"].to_numpy(),
+                lead_df["Dominant Artifact"].to_numpy(),
+            ],
+            axis=-1,
+        )
+        fig.add_trace(
+            go.Bar(
+                x=lead_df["Lead"],
+                y=lead_df["Quality Score"],
+                marker_color=colors,
+                customdata=customdata,
+                text=[f"{s:.2f}" for s in lead_df["Quality Score"]],
+                textposition="outside",
+                hovertemplate=(
+                    "<b>%{x}</b><br>"
+                    "Quality Score: %{y:.2f}<br>"
+                    "Tier: %{customdata[0]}<br>"
+                    "SNR: %{customdata[1]:.1f} dB<br>"
+                    "Artifact: %{customdata[2]}<extra></extra>"
+                ),
+                showlegend=False,
+            )
+        )
+        fig.add_hline(
+            y=high_thr,
+            line_dash="dash",
+            line_color=_RELIABILITY_TIER_COLORS["High"],
+            line_width=1.5,
+            annotation_text=f"High ≥ {high_thr:.2f}",
+            annotation_position="top right",
+        )
+        fig.add_hline(
+            y=mod_thr,
+            line_dash="dot",
+            line_color=_RELIABILITY_TIER_COLORS["Moderate"],
+            line_width=1.5,
+            annotation_text=f"Moderate ≥ {mod_thr:.2f}",
+            annotation_position="bottom right",
+        )
+        fig.update_xaxes(title_text="ECG Lead")
+        fig.update_yaxes(
+            title_text="Quality Score (0.00–1.00)",
+            range=[0.0, 1.12],
+            gridcolor="rgba(148, 163, 184, 0.15)",
+        )
+        fig.update_layout(height=360, hovermode="x unified")
+    else:
+        # 2x6 clinical matrix: top row = limb leads, bottom row = precordial leads.
+        score_map = dict(zip(lead_df["Lead"], lead_df["Quality Score"]))
+        tier_map = dict(zip(lead_df["Lead"], lead_df["Reliability Tier"]))
+        artifact_map = dict(zip(lead_df["Lead"], lead_df["Dominant Artifact"]))
+
+        limb_row = [score_map[lead] for lead in LIMB_LEADS]
+        precordial_row = [score_map[lead] for lead in PRECORDIAL_LEADS]
+        z_matrix = [precordial_row, limb_row]
+        labels_matrix = [list(PRECORDIAL_LEADS), list(LIMB_LEADS)]
+        text_matrix = [
+            [f"{lead}<br>{score_map[lead]:.2f}" for lead in PRECORDIAL_LEADS],
+            [f"{lead}<br>{score_map[lead]:.2f}" for lead in LIMB_LEADS],
+        ]
+        hover_matrix = [
+            [
+                f"<b>{lead}</b><br>Score: {score_map[lead]:.2f} ({tier_map[lead]})"
+                f"<br>Artifact: {artifact_map[lead]}"
+                for lead in PRECORDIAL_LEADS
+            ],
+            [
+                f"<b>{lead}</b><br>Score: {score_map[lead]:.2f} ({tier_map[lead]})"
+                f"<br>Artifact: {artifact_map[lead]}"
+                for lead in LIMB_LEADS
+            ],
+        ]
+        fig.add_trace(
+            go.Heatmap(
+                z=z_matrix,
+                x=[f"Ch {i}" for i in range(1, 7)],
+                y=["Precordial (V1–V6)", "Limb (I–aVF)"],
+                text=text_matrix,
+                texttemplate="%{text}",
+                customdata=hover_matrix,
+                hovertemplate="%{customdata}<extra></extra>",
+                colorscale=[
+                    [0.0, "#F43F5E"],
+                    [0.55, "#F59E0B"],
+                    [0.80, "#14B8A6"],
+                    [1.0, "#2DD4BF"],
+                ],
+                zmin=0.0,
+                zmax=1.0,
+                xgap=6,
+                ygap=6,
+                colorbar={"title": "SQI"},
+            )
+        )
+        fig.update_xaxes(showticklabels=False)
+        fig.update_layout(height=300)
+
+    fig.update_layout(
+        margin=dict(l=55, r=25, t=30, b=45),
+        paper_bgcolor="rgba(0, 0, 0, 0)",
+        plot_bgcolor="rgba(0, 0, 0, 0)",
+    )
+    return fig
+
+
+def build_feature_reliability_figure(
+    reliability_payload: ReliabilityAnalysisContract,
+) -> go.Figure:
+    """Build a horizontal bar chart ranking features by reliability score."""
+    feat_df = reliability_payload["feature_reliability"].sort_values(
+        by="Reliability Score", ascending=True
+    )
+    high_thr = float(reliability_payload["high_threshold"])
+    mod_thr = float(reliability_payload["moderate_threshold"])
+
+    colors = [_RELIABILITY_TIER_COLORS[t] for t in feat_df["Reliability Tier"]]
+    customdata = np.stack(
+        [
+            feat_df["Measured Value"].to_numpy(),
+            feat_df["Reliability Tier"].to_numpy(),
+            feat_df["Diagnostic / Artifact Notes"].to_numpy(),
+        ],
+        axis=-1,
+    )
+
+    fig = go.Figure(
+        go.Bar(
+            x=feat_df["Reliability Score"],
+            y=feat_df["Feature Name"],
+            orientation="h",
+            marker_color=colors,
+            customdata=customdata,
+            text=[f"{s:.2f} ({t})" for s, t in zip(feat_df["Reliability Score"], feat_df["Reliability Tier"])],
+            textposition="outside",
+            hovertemplate=(
+                "<b>%{y}</b><br>"
+                "Measured: %{customdata[0]}<br>"
+                "Reliability Score: %{x:.2f} (%{customdata[1]})<br>"
+                "Note: %{customdata[2]}<extra></extra>"
+            ),
+            showlegend=False,
+        )
+    )
+    fig.add_vline(
+        x=high_thr,
+        line_dash="dash",
+        line_color=_RELIABILITY_TIER_COLORS["High"],
+        line_width=1.5,
+        annotation_text=f"High ≥ {high_thr:.2f}",
+        annotation_position="top right",
+    )
+    fig.add_vline(
+        x=mod_thr,
+        line_dash="dot",
+        line_color=_RELIABILITY_TIER_COLORS["Moderate"],
+        line_width=1.5,
+        annotation_text=f"Moderate ≥ {mod_thr:.2f}",
+        annotation_position="bottom right",
+    )
+    fig.update_xaxes(
+        title_text="Reliability Score (0.00–1.00)",
+        range=[0.0, 1.18],
+        gridcolor="rgba(148, 163, 184, 0.15)",
+    )
+    fig.update_yaxes(title_text=None)
+    fig.update_layout(
+        height=360,
+        margin=dict(l=140, r=30, t=35, b=45),
+        paper_bgcolor="rgba(0, 0, 0, 0)",
+        plot_bgcolor="rgba(0, 0, 0, 0)",
     )
     return fig
 
@@ -1021,6 +1283,214 @@ def render_feature_analysis_page(page: PageConfig) -> None:
         )
 
 
+def render_reliability_analysis_page(page: PageConfig) -> None:
+    """Render the Stage 5 Signal Quality & Reliability Analysis page."""
+    rel = get_demo_reliability_analysis()
+    overall_sqi = float(rel["overall_sqi"])
+    overall_tier = str(rel["overall_tier"])
+    ind = rel["quality_indicators"]
+    feature_df = rel["feature_reliability"]
+    lead_df = rel["lead_quality"]
+    high_thr = float(rel["high_threshold"])
+    mod_thr = float(rel["moderate_threshold"])
+
+    tier_badge_styles = {
+        "High": ("green", ":material/check_circle:"),
+        "Moderate": ("orange", ":material/warning:"),
+        "Low": ("red", ":material/error:"),
+    }
+    tier_color, tier_icon = tier_badge_styles.get(overall_tier, ("blue", ":material/info:"))
+
+    title_col, status_col = st.columns([3, 1], vertical_alignment="center")
+    with title_col:
+        st.subheader(page.name, icon=page.icon, anchor=False)
+        st.caption(page.subtitle)
+    with status_col:
+        with st.container(horizontal=True, horizontal_alignment="right"):
+            st.badge(
+                f"{overall_tier} Reliability",
+                icon=tier_icon,
+                color=tier_color,
+            )
+            if rel["is_synthetic"]:
+                st.badge("Demonstration Data", icon=":material/science:", color="blue")
+
+    if rel["is_synthetic"]:
+        st.warning(
+            "Signal quality indices, artifact levels, and feature reliability weights "
+            "shown below are **synthetic demonstration placeholders** (`is_synthetic=True`). "
+            "Member 1's quality-scoring pipeline will connect here in Stage 7.",
+            title="Demonstration Data Only",
+            icon=":material/warning:",
+        )
+
+    # Top Summary Row: Overall SQI Gauge + Reliability Tier & Key Signal Health KPIs.
+    gauge_col, kpi_grid_col = st.columns([1.3, 2.2], vertical_alignment="top", gap="medium")
+    with gauge_col:
+        with st.container(border=True, height="stretch", key="reliability_gauge_card"):
+            gauge_fig = build_overall_sqi_gauge(overall_sqi, high_thr, mod_thr)
+            st.plotly_chart(
+                gauge_fig,
+                width="stretch",
+                theme="streamlit",
+                key="reliability_sqi_gauge",
+                alt=f"Overall Signal Quality Index gauge showing {overall_sqi:.2f} out of 1.00 ({overall_tier} Reliability)",
+            )
+            with st.container(horizontal=True, horizontal_alignment="center"):
+                st.badge(f"{overall_tier} Reliability (≥ {high_thr:.2f})", icon=tier_icon, color=tier_color)
+
+    with kpi_grid_col:
+        summary_kpis = [
+            (
+                "Estimated SNR",
+                f"{ind['snr_db']} dB",
+                "High signal clarity",
+                ":material/tune:",
+            ),
+            (
+                "R-Peak Detection Confidence",
+                f"{ind['r_peak_confidence_pct']}%",
+                "QRS detector agreement",
+                ":material/monitor_heart:",
+            ),
+            (
+                "Beat Morphology Consistency",
+                f"{ind['beat_consistency']:.2f}",
+                "Template correlation",
+                ":material/ecg_heart:",
+            ),
+        ]
+        kpi_cols = st.columns(3, gap="small")
+        for idx, (col, (label, val, desc, icon)) in enumerate(zip(kpi_cols, summary_kpis)):
+            with col:
+                with st.container(border=True, height="stretch", key=f"reliability_kpi_card_{idx}"):
+                    st.metric(
+                        label=label,
+                        value=val,
+                        delta=desc,
+                        delta_color="off",
+                        icon=icon,
+                        border=False,
+                    )
+
+        st.space("small")
+
+        # Signal Quality & Artifact Breakdown with progress bars.
+        with st.container(border=True, key="reliability_breakdown_card"):
+            st.markdown("**:material/analytics: Signal quality & artifact breakdown**")
+            b_col1, b_col2 = st.columns(2, gap="medium")
+
+            with b_col1:
+                st.markdown(
+                    f"**Baseline Wander Index:** `{ind['baseline_wander_mv']} mV` "
+                    f"({ind['baseline_wander_label']})"
+                )
+                # Normalize 0.00–0.50 mV drift to a visual severity bar.
+                st.progress(min(float(ind["baseline_wander_mv"]) / 0.50, 1.0))
+
+                st.markdown(
+                    f"**High-Frequency / EMG Noise:** `{ind['emg_noise_mv']} mV` "
+                    f"({ind['emg_noise_label']})"
+                )
+                st.progress(min(float(ind["emg_noise_mv"]) / 0.25, 1.0))
+
+            with b_col2:
+                st.markdown(
+                    f"**Waveform Delineation Confidence:** `{ind['delineation_confidence_pct']}%`"
+                )
+                st.progress(min(float(ind["delineation_confidence_pct"]) / 100.0, 1.0))
+
+                st.markdown(
+                    f"**Beat-to-Beat Consistency:** `{float(ind['beat_consistency']) * 100:.0f}%`"
+                )
+                st.progress(min(float(ind["beat_consistency"]), 1.0))
+
+    st.space("small")
+
+    # Interactive Plotly Visualizations: 12-Lead Quality & Feature-Level Reliability.
+    lead_col, feat_col = st.columns(2, gap="medium")
+
+    with lead_col:
+        with st.container(border=True, height="stretch", key="reliability_lead_card"):
+            hdr_l, mode_l = st.columns([1.3, 1.0], vertical_alignment="center")
+            with hdr_l:
+                st.markdown("**:material/grid_view: 12-lead signal quality**")
+            with mode_l:
+                lead_chart_mode = st.segmented_control(
+                    "Lead chart view",
+                    options=["Bar Chart", "Heatmap"],
+                    default="Bar Chart",
+                    label_visibility="collapsed",
+                    key="reliability_lead_chart_mode",
+                )
+                if lead_chart_mode is None:
+                    lead_chart_mode = "Bar Chart"
+
+            lead_fig = build_lead_quality_figure(rel, lead_chart_mode)
+            st.plotly_chart(
+                lead_fig,
+                width="stretch",
+                theme="streamlit",
+                key="reliability_lead_plotly_chart",
+                alt=f"12-lead signal quality {lead_chart_mode.lower()} across Lead I to V6",
+            )
+            st.caption(
+                f"Thresholds: High ≥ {high_thr:.2f} (teal), Moderate {mod_thr:.2f}–{high_thr - 0.01:.2f} "
+                f"(amber), Low < {mod_thr:.2f} (red)."
+            )
+
+    with feat_col:
+        with st.container(border=True, height="stretch", key="reliability_feature_card"):
+            st.markdown("**:material/bar_chart: Feature-level reliability ranking**")
+            st.caption("Extracted cardiac features ranked by signal-derived reliability score.")
+            feat_fig = build_feature_reliability_figure(rel)
+            st.plotly_chart(
+                feat_fig,
+                width="stretch",
+                theme="streamlit",
+                key="reliability_feature_plotly_chart",
+                alt="Horizontal bar chart ranking cardiac features by reliability score",
+            )
+            st.caption(
+                "Downstream reliability-guided models down-weight Low/Moderate tier features."
+            )
+
+    st.space("small")
+
+    # Detailed Feature Reliability Table.
+    with st.container(border=True, key="reliability_table_card"):
+        st.markdown("**:material/table_chart: Detailed feature reliability breakdown**")
+        st.caption(
+            "Per-feature reliability scores, tier assignments, and artifact explanations."
+        )
+        st.dataframe(
+            feature_df,
+            hide_index=True,
+            width="stretch",
+            column_config={
+                "Reliability Score": st.column_config.ProgressColumn(
+                    "Reliability Score",
+                    min_value=0.0,
+                    max_value=1.0,
+                    format="%.2f",
+                ),
+            },
+            alt="Detailed feature reliability table with scores, tiers, and diagnostic artifact notes",
+        )
+
+        with st.expander("View 12-lead quality & artifact details", icon=":material/list:"):
+            st.dataframe(
+                lead_df,
+                hide_index=True,
+                width="stretch",
+                column_config={
+                    "Quality Score": st.column_config.NumberColumn(format="%.2f"),
+                    "SNR (dB)": st.column_config.NumberColumn(format="%.1f"),
+                },
+                alt="12-lead signal quality scores, SNR values, and dominant artifacts",
+            )
+
+
 def render_placeholder_page(page: PageConfig) -> None:
     """Render a consistent, structured empty-state layout for future pages."""
     title_col, status_col = st.columns([3, 1], vertical_alignment="center")
@@ -1070,6 +1540,8 @@ def main() -> None:
         render_ecg_viewer_page(active_page)
     elif active_page.name == "Feature Analysis":
         render_feature_analysis_page(active_page)
+    elif active_page.name == "Reliability Analysis":
+        render_reliability_analysis_page(active_page)
     else:
         render_placeholder_page(active_page)
 
