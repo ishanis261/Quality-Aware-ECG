@@ -75,6 +75,32 @@ class ClinicalFeaturesContract(TypedDict):
     is_synthetic: bool
 
 
+class ReliabilityAnalysisContract(TypedDict):
+    """Standardized signal quality & feature reliability payload for Stage 5/7."""
+
+    overall_sqi: float
+    overall_tier: str
+    quality_indicators: dict[str, float | str]
+    feature_reliability: pd.DataFrame
+    lead_quality: pd.DataFrame
+    high_threshold: float
+    moderate_threshold: float
+    is_synthetic: bool
+
+
+HIGH_RELIABILITY_THRESHOLD = 0.80
+MODERATE_RELIABILITY_THRESHOLD = 0.55
+
+
+def classify_reliability_tier(score: float) -> str:
+    """Classify a 0.00–1.00 reliability score into High, Moderate, or Low."""
+    if score >= HIGH_RELIABILITY_THRESHOLD:
+        return "High"
+    if score >= MODERATE_RELIABILITY_THRESHOLD:
+        return "Moderate"
+    return "Low"
+
+
 def generate_synthetic_12_lead_ecg(
     sampling_rate: int = DEFAULT_SAMPLING_RATE_HZ,
     duration_sec: float = DEFAULT_DURATION_SEC,
@@ -232,5 +258,119 @@ def generate_demo_clinical_features(
         "global_summary": global_summary,
         "lead_features": lead_features,
         "st_threshold_mv": float(st_threshold_mv),
+        "is_synthetic": True,
+    }
+
+
+def generate_demo_reliability_analysis() -> ReliabilityAnalysisContract:
+    """Return structured placeholder signal quality & reliability data (Stage 5).
+
+    Provides an overall SQI, artifact/confidence indicators, per-feature
+    reliability breakdown, and 12-lead quality scores so Member 1's quality
+    scoring pipeline can integrate seamlessly in Stage 7.
+    """
+    overall_sqi = 0.86
+    overall_tier = classify_reliability_tier(overall_sqi)
+
+    quality_indicators: dict[str, float | str] = {
+        "snr_db": 21.4,
+        "baseline_wander_mv": 0.08,
+        "baseline_wander_label": "Low",
+        "emg_noise_mv": 0.03,
+        "emg_noise_label": "Minimal",
+        "r_peak_confidence_pct": 97.5,
+        "delineation_confidence_pct": 91.0,
+        "beat_consistency": 0.94,
+    }
+
+    feature_rows = [
+        (
+            "Heart Rate",
+            "78 BPM",
+            0.97,
+            "Strong R-peak prominence across limb and precordial leads (97.5% detection confidence).",
+        ),
+        (
+            "RR Interval",
+            "769 ms",
+            0.95,
+            "Consistent inter-beat timing with minimal beat-to-beat jitter across the 10 s window.",
+        ),
+        (
+            "QRS Duration",
+            "98 ms",
+            0.92,
+            "Sharp QRS onset and offset delineation supported by minimal EMG noise (0.03 mV).",
+        ),
+        (
+            "PR Interval",
+            "160 ms",
+            0.84,
+            "Clear P-wave morphology in Lead II; slight P-wave attenuation in V1.",
+        ),
+        (
+            "QT / QTc Interval",
+            "400 / 456 ms",
+            0.74,
+            "Low-frequency T-wave offset ambiguity in V1 and minor drift in V4–V5 lower certainty.",
+        ),
+        (
+            "ST-Segment Deviation",
+            "+0.13 mV max (V2)",
+            0.52,
+            "Minor baseline drift in V4–V5 and localized motion artifact in V2 reduce ST-segment reliability.",
+        ),
+    ]
+
+    feature_reliability = pd.DataFrame(
+        [
+            {
+                "Feature Name": name,
+                "Measured Value": val,
+                "Reliability Score": score,
+                "Reliability Tier": classify_reliability_tier(score),
+                "Diagnostic / Artifact Notes": note,
+            }
+            for name, val, score, note in feature_rows
+        ]
+    )
+
+    lead_rows = [
+        ("Lead I", 0.92, 23.8, "None", "Clean P-QRS-T morphology."),
+        ("Lead II", 0.96, 25.1, "None", "Highest SNR; primary rhythm reference lead."),
+        ("Lead III", 0.76, 17.9, "Minor EMG", "Mild high-frequency muscle noise."),
+        ("aVR", 0.90, 22.6, "None", "Stable inverted complex."),
+        ("aVL", 0.68, 16.4, "EMG Noise", "Moderate EMG noise reduces wave sharpness."),
+        ("aVF", 0.89, 22.1, "None", "Clean waveform and stable baseline."),
+        ("V1", 0.74, 17.5, "T-Wave Noise", "Lower T-wave SNR affects delineation confidence."),
+        ("V2", 0.51, 13.8, "Electrode Motion", "Localized motion artifact degrades ST segment."),
+        ("V3", 0.85, 20.9, "Minor Drift", "Slight baseline shift; QRS remains crisp."),
+        ("V4", 0.82, 20.1, "Baseline Drift", "Minor baseline drift (0.08 mV) affects ST region."),
+        ("V5", 0.79, 19.2, "Baseline Drift", "Minor baseline drift lowers ST-segment certainty."),
+        ("V6", 0.91, 23.2, "None", "Clean lateral precordial waveform."),
+    ]
+
+    lead_quality = pd.DataFrame(
+        [
+            {
+                "Lead": lead,
+                "Quality Score": score,
+                "Reliability Tier": classify_reliability_tier(score),
+                "SNR (dB)": snr,
+                "Dominant Artifact": artifact,
+                "Notes": note,
+            }
+            for lead, score, snr, artifact, note in lead_rows
+        ]
+    )
+
+    return {
+        "overall_sqi": overall_sqi,
+        "overall_tier": overall_tier,
+        "quality_indicators": quality_indicators,
+        "feature_reliability": feature_reliability,
+        "lead_quality": lead_quality,
+        "high_threshold": HIGH_RELIABILITY_THRESHOLD,
+        "moderate_threshold": MODERATE_RELIABILITY_THRESHOLD,
         "is_synthetic": True,
     }
