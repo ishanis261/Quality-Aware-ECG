@@ -1,0 +1,6 @@
+interval,measured_count,valid_measurements,suspicious_measurements,unavailable_measurements,low_confidence_measurements,mean_ms,median_ms,minimum_ms,maximum_ms
+RR,11,11,0,1,0,860.72727,1004,330,1252
+PR,11,9,2,1,2,114.36364,114,24,232
+QRS duration,11,11,0,1,0,166.36364,166,74,322
+QT,11,6,5,1,5,432.36364,410,240,660
+QTc (Bazett),10,5,5,2,5,495.20564,447.93647,356.61452,770.36387
