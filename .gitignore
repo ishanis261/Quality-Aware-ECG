@@ -48,3 +48,7 @@ __pycache__/
 venv old/
 .venv/
 venv/
+.venv/
+.venv_old/
+venv/
+__pycache__/
