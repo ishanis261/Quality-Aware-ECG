@@ -48,3 +48,4 @@ __pycache__/
 venv old/
 .venv/
 venv/
+.venv_old/
