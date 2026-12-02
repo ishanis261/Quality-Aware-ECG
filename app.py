@@ -13,6 +13,7 @@ preserving the existing dashboard design, sidebar navigation, and placeholders.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Any
 import numpy as np
 import plotly.graph_objects as go
 from plotly.subplots import make_subplots
@@ -23,11 +24,18 @@ from utils.ecg_demo_data import (
     ClinicalFeaturesContract,
     ECGRecordingContract,
     LIMB_LEADS,
+    ModelResultsContract,
     PRECORDIAL_LEADS,
     ReliabilityAnalysisContract,
     generate_demo_clinical_features,
+    generate_demo_model_results,
     generate_demo_reliability_analysis,
     generate_synthetic_12_lead_ecg,
+)
+from utils.pipeline_adapter import (
+    RecordOption,
+    discover_available_records,
+    load_pipeline_bundle,
 )
 
 
@@ -50,6 +58,7 @@ def apply_subtle_card_shadows() -> None:
         <style>
         [class*="st-key-header_card"],
         [class*="st-key-sidebar_identity_card"],
+        [class*="st-key-sidebar_data_card"],
         [class*="st-key-sidebar_status_card"],
         [class*="st-key-overview_welcome_card"],
         [class*="st-key-overview_info_card"],
@@ -70,7 +79,13 @@ def apply_subtle_card_shadows() -> None:
         [class*="st-key-reliability_breakdown_card"],
         [class*="st-key-reliability_lead_card"],
         [class*="st-key-reliability_feature_card"],
-        [class*="st-key-reliability_table_card"] {
+        [class*="st-key-reliability_table_card"],
+        [class*="st-key-model_card_"],
+        [class*="st-key-model_prob_card"],
+        [class*="st-key-model_bench_card"],
+        [class*="st-key-model_cm_card"],
+        [class*="st-key-model_explain_card_"],
+        [class*="st-key-model_table_card"] {
             box-shadow: 0 1px 4px rgba(15, 45, 82, 0.08);
         }
         </style>
@@ -233,6 +248,37 @@ def get_demo_clinical_features() -> ClinicalFeaturesContract:
 def get_demo_reliability_analysis() -> ReliabilityAnalysisContract:
     """Return cached Stage 5 placeholder signal quality & reliability payload."""
     return generate_demo_reliability_analysis()
+
+
+@st.cache_data
+def get_demo_model_results() -> ModelResultsContract:
+    """Return cached Stage 6 placeholder model predictions & benchmarks."""
+    return generate_demo_model_results()
+
+
+@st.cache_data(ttl=60)
+def get_available_records_cached() -> tuple[list[RecordOption], dict[str, Any]]:
+    """Discover available PTB-XL / processed records and synthetic demo option."""
+    return discover_available_records()
+
+
+@st.cache_data
+def get_pipeline_bundle_cached(
+    option_id: str,
+    label: str,
+    source_type: str,
+    record_path: str | None,
+    dataset_dir: str | None,
+) -> dict[str, Any]:
+    """Load and cache the full pipeline bundle for the selected record."""
+    option = RecordOption(
+        option_id=option_id,
+        label=label,
+        source_type=source_type,  # type: ignore[arg-type]
+        record_path=record_path,
+        dataset_dir=dataset_dir,
+    )
+    return load_pipeline_bundle(option)
 
 
 def _configure_ecg_axes(
@@ -785,6 +831,245 @@ def build_feature_reliability_figure(
     return fig
 
 
+_MODEL_COLORS: dict[str, str] = {
+    "Conventional ML (RF / XGBoost)": "#60A5FA",
+    "Standard 1D-CNN (Waveform Only)": "#F59E0B",
+    "Reliability-Guided Hybrid (Proposed)": "#2DD4BF",
+}
+
+
+def build_class_probability_figure(results: ModelResultsContract) -> go.Figure:
+    """Build grouped bar chart comparing class probabilities across all 3 models."""
+    prob_df = results["class_probabilities"]
+    classes = prob_df["Class"].tolist()
+    descriptions = prob_df["Description"].tolist()
+
+    fig = go.Figure()
+    for model_name, color in _MODEL_COLORS.items():
+        fig.add_trace(
+            go.Bar(
+                x=classes,
+                y=prob_df[model_name],
+                name=model_name,
+                marker_color=color,
+                customdata=descriptions,
+                hovertemplate=(
+                    f"<b>{model_name}</b><br>"
+                    "Class: %{x} (%{customdata})<br>"
+                    "Probability: %{y:.2f}<extra></extra>"
+                ),
+            )
+        )
+
+    fig.update_xaxes(title_text="PTB-XL Diagnostic Superclass")
+    fig.update_yaxes(
+        title_text="Predicted Probability",
+        range=[0.0, 1.05],
+        gridcolor="rgba(148, 163, 184, 0.15)",
+    )
+    fig.update_layout(
+        barmode="group",
+        height=370,
+        margin=dict(l=55, r=20, t=45, b=50),
+        legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1.0),
+        paper_bgcolor="rgba(0, 0, 0, 0)",
+        plot_bgcolor="rgba(0, 0, 0, 0)",
+        hovermode="x unified",
+    )
+    return fig
+
+
+def build_benchmark_performance_figure(results: ModelResultsContract) -> go.Figure:
+    """Build grouped bar chart comparing benchmark evaluation metrics."""
+    bench_df = results["benchmark_metrics"]
+    metric_cols = [
+        "Accuracy",
+        "Macro F1-Score",
+        "AUROC",
+        "Sensitivity (Recall)",
+        "Specificity",
+    ]
+
+    fig = go.Figure()
+    for _, row in bench_df.iterrows():
+        model_name = str(row["Model"])
+        values = [float(row[m]) for m in metric_cols]
+        fig.add_trace(
+            go.Bar(
+                x=metric_cols,
+                y=values,
+                name=model_name,
+                marker_color=_MODEL_COLORS.get(model_name, "#2DD4BF"),
+                text=[f"{v:.2f}" for v in values],
+                textposition="outside",
+                hovertemplate=(
+                    f"<b>{model_name}</b><br>"
+                    "Metric: %{x}<br>"
+                    "Score: %{y:.2f}<extra></extra>"
+                ),
+            )
+        )
+
+    fig.update_xaxes(title_text="Evaluation Metric")
+    fig.update_yaxes(
+        title_text="Score (0.00–1.00)",
+        range=[0.65, 1.06],
+        gridcolor="rgba(148, 163, 184, 0.15)",
+    )
+    fig.update_layout(
+        barmode="group",
+        height=370,
+        margin=dict(l=55, r=20, t=45, b=50),
+        legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1.0),
+        paper_bgcolor="rgba(0, 0, 0, 0)",
+        plot_bgcolor="rgba(0, 0, 0, 0)",
+        hovermode="x unified",
+    )
+    return fig
+
+
+def build_confusion_matrix_figure(results: ModelResultsContract) -> go.Figure:
+    """Build interactive 5x5 confusion matrix heatmap for the Proposed Model."""
+    classes = results["superclasses"]
+    desc_map = results["superclass_descriptions"]
+    cm = np.asarray(results["confusion_matrix"], dtype=int)
+    row_totals = cm.sum(axis=1, keepdims=True)
+    pct_matrix = np.where(row_totals > 0, (cm / row_totals) * 100.0, 0.0)
+
+    text_matrix = [
+        [f"{cm[i, j]}<br>({pct_matrix[i, j]:.0f}%)" for j in range(len(classes))]
+        for i in range(len(classes))
+    ]
+    hover_matrix = [
+        [
+            f"True: <b>{classes[i]}</b> ({desc_map[classes[i]]})<br>"
+            f"Predicted: <b>{classes[j]}</b> ({desc_map[classes[j]]})<br>"
+            f"Count: {cm[i, j]} ({pct_matrix[i, j]:.1f}%)"
+            for j in range(len(classes))
+        ]
+        for i in range(len(classes))
+    ]
+
+    fig = go.Figure(
+        go.Heatmap(
+            z=pct_matrix,
+            x=classes,
+            y=classes,
+            text=text_matrix,
+            texttemplate="%{text}",
+            customdata=hover_matrix,
+            hovertemplate="%{customdata}<extra></extra>",
+            colorscale=[
+                [0.0, "rgba(15, 45, 82, 0.25)"],
+                [0.5, "#0D9488"],
+                [1.0, "#2DD4BF"],
+            ],
+            zmin=0.0,
+            zmax=100.0,
+            xgap=4,
+            ygap=4,
+            colorbar={"title": "Row %"},
+        )
+    )
+    fig.update_xaxes(title_text="Predicted Superclass", side="bottom")
+    fig.update_yaxes(title_text="True Superclass", autorange="reversed")
+    fig.update_layout(
+        height=380,
+        margin=dict(l=70, r=25, t=25, b=55),
+        paper_bgcolor="rgba(0, 0, 0, 0)",
+        plot_bgcolor="rgba(0, 0, 0, 0)",
+    )
+    return fig
+
+
+def build_feature_attribution_figure(results: ModelResultsContract) -> go.Figure:
+    """Build SHAP-style feature attribution chart colored by reliability tier."""
+    df = results["feature_attributions"].sort_values(
+        by="Attribution Weight", ascending=True
+    )
+    colors = [_RELIABILITY_TIER_COLORS[t] for t in df["Reliability Tier"]]
+    customdata = np.stack(
+        [
+            df["Reliability Score"].to_numpy(),
+            df["Reliability Tier"].to_numpy(),
+            df["Gating Status"].to_numpy(),
+        ],
+        axis=-1,
+    )
+
+    fig = go.Figure(
+        go.Bar(
+            x=df["Attribution Weight"],
+            y=df["Feature"],
+            orientation="h",
+            marker_color=colors,
+            customdata=customdata,
+            text=[f"{w:.2f}" for w in df["Attribution Weight"]],
+            textposition="outside",
+            hovertemplate=(
+                "<b>%{y}</b><br>"
+                "Attribution Weight: %{x:.2f}<br>"
+                "Reliability: %{customdata[0]:.2f} (%{customdata[1]})<br>"
+                "Status: %{customdata[2]}<extra></extra>"
+            ),
+            showlegend=False,
+        )
+    )
+    fig.update_xaxes(
+        title_text="Normalized Attribution Weight",
+        range=[0.0, 0.35],
+        gridcolor="rgba(148, 163, 184, 0.15)",
+    )
+    fig.update_yaxes(title_text=None)
+    fig.update_layout(
+        height=340,
+        margin=dict(l=175, r=30, t=25, b=45),
+        paper_bgcolor="rgba(0, 0, 0, 0)",
+        plot_bgcolor="rgba(0, 0, 0, 0)",
+    )
+    return fig
+
+
+def build_lead_attribution_figure(results: ModelResultsContract) -> go.Figure:
+    """Build Grad-CAM style 12-lead importance chart colored by lead quality."""
+    df = results["lead_attributions"]
+    colors = [_RELIABILITY_TIER_COLORS[t] for t in df["Reliability Tier"]]
+    customdata = np.stack(
+        [df["Lead Quality Score"].to_numpy(), df["Reliability Tier"].to_numpy()],
+        axis=-1,
+    )
+
+    fig = go.Figure(
+        go.Bar(
+            x=df["Lead"],
+            y=df["Attention Weight"],
+            marker_color=colors,
+            customdata=customdata,
+            text=[f"{w:.2f}" for w in df["Attention Weight"]],
+            textposition="outside",
+            hovertemplate=(
+                "<b>%{x}</b><br>"
+                "Attention Weight: %{y:.2f}<br>"
+                "Lead SQI: %{customdata[0]:.2f} (%{customdata[1]})<extra></extra>"
+            ),
+            showlegend=False,
+        )
+    )
+    fig.update_xaxes(title_text="ECG Lead")
+    fig.update_yaxes(
+        title_text="Normalized Lead Importance",
+        range=[0.0, 0.23],
+        gridcolor="rgba(148, 163, 184, 0.15)",
+    )
+    fig.update_layout(
+        height=340,
+        margin=dict(l=55, r=20, t=25, b=45),
+        paper_bgcolor="rgba(0, 0, 0, 0)",
+        plot_bgcolor="rgba(0, 0, 0, 0)",
+    )
+    return fig
+
+
 # ---------------------------------------------------------------------------
 # 3. Reusable UI Components
 # ---------------------------------------------------------------------------
@@ -804,8 +1089,11 @@ def render_app_header() -> None:
                 st.badge("PTB-XL Framework", icon=":material/ecg_heart:", color="blue")
 
 
-def render_sidebar() -> str:
-    """Render the redesigned sidebar with project identity and navigation."""
+def render_sidebar(
+    record_options: list[RecordOption],
+    diagnostics: dict[str, Any],
+) -> tuple[str, RecordOption]:
+    """Render sidebar with project identity, navigation, and record selector."""
     with st.sidebar:
         # Small project identity card at the top of the sidebar.
         with st.container(border=True, key="sidebar_identity_card"):
@@ -835,55 +1123,137 @@ def render_sidebar() -> str:
 
         st.space("small")
 
+        # Stage 7: Data Source / Record Selector integrated with Member 1's loader.
+        with st.container(border=True, key="sidebar_data_card"):
+            st.caption("**DATA SOURCE / RECORD SELECTOR**")
+            option_labels = [opt.label for opt in record_options]
+            selected_label = st.selectbox(
+                "Active ECG recording",
+                options=option_labels,
+                index=0,
+                key="sidebar_record_selector",
+                help="Choose an available PTB-XL recording or Synthetic Demo ECG.",
+            )
+            selected_option = next(
+                (opt for opt in record_options if opt.label == selected_label),
+                record_options[-1],
+            )
+            if selected_option.source_type == "synthetic":
+                st.badge("Synthetic Demo", icon=":material/science:", color="blue")
+            else:
+                st.badge("Real PTB-XL Source", icon=":material/database:", color="green")
+
+            if diagnostics.get("ptbxl_records_found", 0) == 0:
+                st.caption(
+                    "No local PTB-XL files found in `data/raw/` or `data/ptb-xl/`. "
+                    "Using synthetic demo fallback."
+                )
+            elif diagnostics.get("loader_error"):
+                st.caption(
+                    f"Loader note: `{diagnostics['loader_error']}`. "
+                    "Fallback active if needed."
+                )
+
+        st.space("small")
+
         # Scope reminder card at the bottom of the sidebar.
         with st.container(border=True, key="sidebar_status_card"):
-            st.caption("**Stage 3 Status**")
+            st.caption("**Stage 7 Integration**")
             st.caption(
-                "ECG Viewer active with synthetic 500 Hz demo data. "
-                "Preprocessing, feature scoring, and ML models remain disconnected."
+                "Connected to Member 1's `src/ecg_loader.py` and "
+                "`src/preprocessing.py` with automatic synthetic fallback."
             )
 
-    return st.session_state["active_page"]
+    return st.session_state["active_page"], selected_option
 
 
-def render_kpi_row() -> None:
-    """Render four rounded placeholder metric cards on the Overview page."""
+def render_kpi_row(
+    bundle: dict[str, Any],
+    diagnostics: dict[str, Any],
+) -> None:
+    """Render four rounded metric cards dynamically updated from the active bundle."""
+    is_synth = bool(bundle["is_synthetic"])
+    raw_rec = bundle["raw_recording"]
+    features = bundle["features"]
+    reliability = bundle["reliability"]
+    found_count = int(diagnostics.get("ptbxl_records_found", 0))
+
     st.subheader("System indicators", anchor=False)
-    st.caption(
-        "Placeholder status only — no PTB-XL recordings, extracted features, "
-        "signal quality indices, or model predictions are loaded in Stage 2."
-    )
+    if is_synth:
+        st.caption(
+            f"{bundle['status_message']} — Overview shows placeholder/demo indicators "
+            "until a real PTB-XL recording is loaded."
+        )
+    else:
+        st.caption(
+            f"Live metrics from **{bundle['data_source_label']}** (`{bundle['record_label']}`)."
+        )
 
-    kpis = [
-        (
-            "Total ECG Records",
-            "0 (Placeholder)",
-            "Awaiting dataset",
-            ":material/database:",
-            "Will show loaded PTB-XL recording count once data loading is integrated.",
-        ),
-        (
-            "Features Extracted",
-            "0 (Placeholder)",
-            "Not computed",
-            ":material/analytics:",
-            "Will display extracted morphological and HRV feature count.",
-        ),
-        (
-            "Signal Quality",
-            "N/A (Placeholder)",
-            "Not evaluated",
-            ":material/verified_user:",
-            "Will report signal quality index (SQI) summary after quality assessment.",
-        ),
-        (
-            "Model Pipeline Status",
-            "Standby",
-            "Stage 2 UI only",
-            ":material/neurology:",
-            "Deep learning inference pipeline is not connected yet.",
-        ),
-    ]
+    if is_synth:
+        kpis = [
+            (
+                "Total ECG Records",
+                f"{found_count} PTB-XL" if found_count > 0 else "0 (Demo mode)",
+                "Synthetic demo active",
+                ":material/database:",
+                "Number of local PTB-XL / preprocessed recordings detected on disk.",
+            ),
+            (
+                "Features Extracted",
+                "Demo (Placeholder)",
+                "Synthetic values only",
+                ":material/analytics:",
+                "Select a real PTB-XL recording in the sidebar to compute real features.",
+            ),
+            (
+                "Signal Quality",
+                "N/A (Demo mode)",
+                "Synthetic demo active",
+                ":material/verified_user:",
+                "Real signal quality index will populate when a PTB-XL record is loaded.",
+            ),
+            (
+                "Model Pipeline Status",
+                "Standby",
+                "Stage 8 ML pending",
+                ":material/neurology:",
+                "Trained model inference integration is scheduled for Stage 8.",
+            ),
+        ]
+    else:
+        n_features = len(features["global_summary"]) + len(features["lead_features"])
+        sqi_val = float(reliability["overall_sqi"])
+        sqi_tier = str(reliability["overall_tier"])
+        kpis = [
+            (
+                "Total ECG Records",
+                f"{found_count} found",
+                f"{raw_rec['sampling_rate']} Hz · {raw_rec['duration_sec']:.1f} s",
+                ":material/database:",
+                "Local PTB-XL recordings detected via Member 1's loader.",
+            ),
+            (
+                "Features Extracted",
+                f"{n_features} metrics",
+                f"HR: {features['global_metrics']['heart_rate_bpm']} BPM",
+                ":material/analytics:",
+                "Global intervals and 12-lead amplitudes from the active PTB-XL record.",
+            ),
+            (
+                "Signal Quality",
+                f"{sqi_val:.2f} SQI",
+                f"{sqi_tier} Reliability",
+                ":material/verified_user:",
+                "Signal quality derived from raw vs. preprocessed waveform residuals.",
+            ),
+            (
+                "Model Pipeline Status",
+                "Standby",
+                "Stage 8 ML pending",
+                ":material/neurology:",
+                "Trained model inference integration is scheduled for Stage 8.",
+            ),
+        ]
 
     cols = st.columns(4, gap="medium")
     for idx, (col, (label, value, delta_text, icon, help_text)) in enumerate(zip(cols, kpis)):
@@ -953,19 +1323,19 @@ def render_workflow_section() -> None:
 # ---------------------------------------------------------------------------
 # 4. Page Views
 # ---------------------------------------------------------------------------
-def render_overview_page() -> None:
-    """Render the redesigned Overview page."""
+def render_overview_page(bundle: dict[str, Any], diagnostics: dict[str, Any]) -> None:
+    """Render the Overview page dynamically updated from the active bundle."""
     with st.container(border=True, key="overview_welcome_card"):
         st.subheader("Welcome to the research workspace", icon=":material/dashboard:", anchor=False)
         st.write(
             "This dashboard serves as the central interface for inspecting 12-lead ECG "
             "signals, signal quality indices, extracted clinical features, and "
-            "reliability-guided abnormality predictions. Use the sidebar to preview "
-            "each planned module layout."
+            "reliability-guided abnormality predictions. Use the sidebar to select a "
+            "data source and navigate between analysis modules."
         )
 
     st.space("small")
-    render_kpi_row()
+    render_kpi_row(bundle, diagnostics)
     st.space("small")
     render_workflow_section()
     st.space("small")
@@ -997,13 +1367,11 @@ def render_overview_page() -> None:
             )
 
 
-def render_ecg_viewer_page(page: PageConfig) -> None:
-    """Render the Stage 3 interactive 12-lead synthetic ECG waveform viewer."""
-    recording = get_demo_ecg_recording()
-    fs = recording["sampling_rate"]
-    duration_sec = recording["duration_sec"]
-    total_samples = len(recording["signals"])
-    all_leads = recording["leads"]
+def render_ecg_viewer_page(page: PageConfig, bundle: dict[str, Any]) -> None:
+    """Render the interactive 12-lead ECG Viewer with Raw vs. Preprocessed toggle."""
+    raw_recording = bundle["raw_recording"]
+    proc_recording = bundle["preprocessed_recording"]
+    is_synth = bool(bundle["is_synthetic"])
 
     title_col, status_col = st.columns([3, 1], vertical_alignment="center")
     with title_col:
@@ -1011,23 +1379,36 @@ def render_ecg_viewer_page(page: PageConfig) -> None:
         st.caption(page.subtitle)
     with status_col:
         with st.container(horizontal=True, horizontal_alignment="right"):
-            badge_text = "Synthetic Demonstration Data" if recording["is_synthetic"] else "PTB-XL Recording"
-            st.badge(badge_text, icon=":material/science:", color="green")
+            badge_text = (
+                "Synthetic Demonstration Data"
+                if is_synth
+                else "Real PTB-XL Recording"
+            )
+            st.badge(
+                badge_text,
+                icon=":material/science:" if is_synth else ":material/database:",
+                color="blue" if is_synth else "green",
+            )
 
-    # Explicit disclaimer when displaying synthetic demonstration signals.
-    if recording["is_synthetic"]:
+    # Explicit disclaimer when displaying synthetic or fallback demonstration signals.
+    if is_synth:
         st.warning(
-            "This viewer currently displays **Synthetic Demonstration Data** "
-            f"({duration_sec:.1f} s at {fs} Hz). It is **NOT** a real patient "
+            f"{bundle['status_message']} It is **NOT** a real patient "
             "recording and does not represent clinical measurements or diagnostic output.",
             title="Synthetic Demonstration Data Only",
             icon=":material/warning:",
+        )
+    else:
+        st.info(
+            f"Active recording: **{bundle['record_label']}** — {bundle['status_message']}",
+            title="Real PTB-XL Recording Loaded",
+            icon=":material/check_circle:",
         )
 
     # Interactive controls card.
     with st.container(border=True, key="ecg_controls_card"):
         st.markdown("**:material/tune: Viewer controls**")
-        mode_col, leads_col = st.columns([1.2, 1.8], vertical_alignment="top")
+        mode_col, sig_col, leads_col = st.columns([1.2, 1.1, 1.5], vertical_alignment="top")
         with mode_col:
             view_mode = st.segmented_control(
                 "View mode",
@@ -1037,13 +1418,40 @@ def render_ecg_viewer_page(page: PageConfig) -> None:
             )
             if view_mode is None:
                 view_mode = VIEW_MODE_STANDARD
+        with sig_col:
+            signal_mode = st.segmented_control(
+                "Signal mode",
+                options=["Raw ECG Signal", "Preprocessed / Filtered"],
+                default="Raw ECG Signal",
+                key="ecg_signal_mode",
+                help="Toggle between raw loaded signal and Member 1's 0.5–40 Hz Butterworth output.",
+            )
+            if signal_mode is None:
+                signal_mode = "Raw ECG Signal"
         with leads_col:
             focused_leads = st.multiselect(
-                "Lead selector (used in Focused Inspection mode)",
-                options=all_leads,
+                "Lead selector (Focused mode)",
+                options=raw_recording["leads"],
                 key="ecg_focused_leads",
                 help="Select one or more leads for detailed inspection in Focused mode.",
             )
+
+        recording = raw_recording
+        if signal_mode == "Preprocessed / Filtered":
+            if proc_recording is not None:
+                recording = proc_recording
+                st.caption(f"Filter active: **{bundle['preprocessing_note']}**")
+            else:
+                st.info(
+                    f"Showing **Raw ECG Signal** because preprocessing could not run: "
+                    f"{bundle['preprocessing_note']}",
+                    icon=":material/info:",
+                )
+
+        fs = recording["sampling_rate"]
+        duration_sec = recording["duration_sec"]
+        total_samples = len(recording["signals"])
+        all_leads = recording["leads"]
 
         time_col, gain_col = st.columns([2, 1], vertical_alignment="center")
         with time_col:
@@ -1051,10 +1459,10 @@ def render_ecg_viewer_page(page: PageConfig) -> None:
                 "Time window / zoom (seconds)",
                 min_value=0.0,
                 max_value=duration_sec,
-                value=(0.0, 2.5),
+                value=(0.0, min(2.5, duration_sec)),
                 step=0.25,
                 key="ecg_time_window",
-                help="Set the initial visible window; pan or zoom interactively inside the plot up to 10.0 s.",
+                help="Set the initial visible window; pan or zoom interactively inside the plot.",
             )
         with gain_col:
             gain_label = st.select_slider(
@@ -1141,13 +1549,14 @@ def render_ecg_viewer_page(page: PageConfig) -> None:
         )
 
 
-def render_feature_analysis_page(page: PageConfig) -> None:
-    """Render the Stage 4 interactive ECG Feature Analysis page."""
-    features_payload = get_demo_clinical_features()
+def render_feature_analysis_page(page: PageConfig, bundle: dict[str, Any]) -> None:
+    """Render the ECG Feature Analysis page dynamically from the active bundle."""
+    features_payload: ClinicalFeaturesContract = bundle["features"]
     gm = features_payload["global_metrics"]
     global_df = features_payload["global_summary"]
     lead_df = features_payload["lead_features"]
     st_threshold = float(features_payload["st_threshold_mv"])
+    is_synth = bool(features_payload["is_synthetic"])
 
     title_col, status_col = st.columns([3, 1], vertical_alignment="center")
     with title_col:
@@ -1157,18 +1566,28 @@ def render_feature_analysis_page(page: PageConfig) -> None:
         with st.container(horizontal=True, horizontal_alignment="right"):
             badge_label = (
                 "Demonstration Data · Synthetic"
-                if features_payload["is_synthetic"]
-                else "Extracted Features"
+                if is_synth
+                else "Real PTB-XL Recording"
             )
-            st.badge(badge_label, icon=":material/analytics:", color="green")
+            st.badge(
+                badge_label,
+                icon=":material/analytics:" if is_synth else ":material/database:",
+                color="blue" if is_synth else "green",
+            )
 
-    if features_payload["is_synthetic"]:
+    if is_synth:
         st.warning(
             "All timing intervals, wave amplitudes, and ST deviations below are "
             "**synthetic demonstration placeholder features**. They are NOT extracted "
-            "from a real patient recording. NeuroKit2/SciPy extraction will connect in Stage 7.",
+            "from a real patient recording.",
             title="Demonstration Data Only",
             icon=":material/warning:",
+        )
+    else:
+        st.info(
+            f"Showing signal-derived features for **{bundle['record_label']}**.",
+            title="Real PTB-XL Feature Analysis",
+            icon=":material/check_circle:",
         )
 
     # Top 4 KPI summary cards with normal physiological reference range subtitles.
@@ -1283,9 +1702,9 @@ def render_feature_analysis_page(page: PageConfig) -> None:
         )
 
 
-def render_reliability_analysis_page(page: PageConfig) -> None:
-    """Render the Stage 5 Signal Quality & Reliability Analysis page."""
-    rel = get_demo_reliability_analysis()
+def render_reliability_analysis_page(page: PageConfig, bundle: dict[str, Any]) -> None:
+    """Render the Signal Quality & Reliability Analysis page from the active bundle."""
+    rel: ReliabilityAnalysisContract = bundle["reliability"]
     overall_sqi = float(rel["overall_sqi"])
     overall_tier = str(rel["overall_tier"])
     ind = rel["quality_indicators"]
@@ -1293,6 +1712,7 @@ def render_reliability_analysis_page(page: PageConfig) -> None:
     lead_df = rel["lead_quality"]
     high_thr = float(rel["high_threshold"])
     mod_thr = float(rel["moderate_threshold"])
+    is_synth = bool(rel["is_synthetic"])
 
     tier_badge_styles = {
         "High": ("green", ":material/check_circle:"),
@@ -1312,16 +1732,24 @@ def render_reliability_analysis_page(page: PageConfig) -> None:
                 icon=tier_icon,
                 color=tier_color,
             )
-            if rel["is_synthetic"]:
-                st.badge("Demonstration Data", icon=":material/science:", color="blue")
+            st.badge(
+                "Demonstration Data" if is_synth else "Real PTB-XL Recording",
+                icon=":material/science:" if is_synth else ":material/database:",
+                color="blue" if is_synth else "green",
+            )
 
-    if rel["is_synthetic"]:
+    if is_synth:
         st.warning(
             "Signal quality indices, artifact levels, and feature reliability weights "
-            "shown below are **synthetic demonstration placeholders** (`is_synthetic=True`). "
-            "Member 1's quality-scoring pipeline will connect here in Stage 7.",
+            "shown below are **synthetic demonstration placeholders** (`is_synthetic=True`).",
             title="Demonstration Data Only",
             icon=":material/warning:",
+        )
+    else:
+        st.info(
+            f"Showing signal quality and reliability estimates derived from **{bundle['record_label']}**.",
+            title="Real PTB-XL Signal Quality Analysis",
+            icon=":material/check_circle:",
         )
 
     # Top Summary Row: Overall SQI Gauge + Reliability Tier & Key Signal Health KPIs.
@@ -1491,34 +1919,187 @@ def render_reliability_analysis_page(page: PageConfig) -> None:
             )
 
 
-def render_placeholder_page(page: PageConfig) -> None:
-    """Render a consistent, structured empty-state layout for future pages."""
+def render_model_results_page(page: PageConfig) -> None:
+    """Render the Stage 6 Model Results and Prediction Dashboard page."""
+    results = get_demo_model_results()
+    pred_df = results["model_predictions"]
+    summary_df = results["summary_table"]
+
     title_col, status_col = st.columns([3, 1], vertical_alignment="center")
     with title_col:
         st.subheader(page.name, icon=page.icon, anchor=False)
         st.caption(page.subtitle)
     with status_col:
         with st.container(horizontal=True, horizontal_alignment="right"):
-            st.badge("Placeholder · Future Integration", icon=":material/pending:", color="blue")
+            st.badge("Research Prototype (Non-Diagnostic)", icon=":material/science:", color="orange")
+            if results["is_synthetic"]:
+                st.badge("Demonstration Data", icon=":material/neurology:", color="blue")
 
-    with st.container(border=True, key=f"empty_state_{page.slug}"):
-        st.markdown(f"**{page.icon} Module status: Awaiting integration**")
-        st.write(page.empty_state_note)
+    st.warning(
+        "**Research Prototype (Non-Diagnostic) & Demonstration Data Only:** All model "
+        "predictions, superclass probabilities, benchmark metrics, and attribution weights "
+        "below are synthetic placeholders (`is_synthetic=True`). This system is NOT intended "
+        "for clinical diagnosis. Member 2's trained pipelines will connect in Stage 8.",
+        title="Demonstration Data & Non-Diagnostic Notice",
+        icon=":material/warning:",
+    )
+
+    # Top 3-Column Model Comparison Cards.
+    st.markdown("#### Model prediction comparison")
+    card_cols = st.columns(3, gap="medium")
+    for idx, (col, (_, row)) in enumerate(zip(card_cols, pred_df.iterrows())):
+        model_name = str(row["Model"])
+        pred_class = str(row["Predicted Class"])
+        pred_desc = str(row["Predicted Description"])
+        conf = float(row["Confidence Score"])
+        auroc = float(row["AUROC"])
+        f1 = float(row["Macro F1-Score"])
+        is_proposed = "Proposed" in model_name
+
+        with col:
+            with st.container(border=True, height="stretch", key=f"model_card_{idx}"):
+                with st.container(horizontal=True, horizontal_alignment="distribute", vertical_alignment="center"):
+                    st.markdown(f"**{model_name}**")
+                    st.badge(
+                        f"AUROC {auroc:.2f} · F1 {f1:.2f}",
+                        color="green" if is_proposed else "blue",
+                    )
+
+                st.metric(
+                    label="Predicted Superclass",
+                    value=f"{pred_class} ({pred_desc})",
+                    delta=f"Confidence: {conf * 100:.0f}% · {row['Reliability Gate']}",
+                    delta_color="off",
+                    border=False,
+                )
+                st.caption(str(row["Notes"]))
+
+    st.info(
+        results["reliability_adjustment_note"],
+        title="Reliability-Adjusted Confidence Summary",
+        icon=":material/verified_user:",
+    )
 
     st.space("small")
 
-    left_col, right_col = st.columns(2, gap="medium")
-    with left_col:
-        with st.container(border=True, height="stretch", key=f"preview_left_{page.slug}"):
-            st.markdown("**:material/tune: Planned controls & inputs**")
-            for item in page.planned_inputs:
-                st.markdown(f"- {item}")
+    # Row 1 of Interactive Plotly Charts: Class Probabilities & Benchmark Metrics.
+    prob_col, bench_col = st.columns(2, gap="medium")
+    with prob_col:
+        with st.container(border=True, height="stretch", key="model_prob_card"):
+            st.markdown("**:material/bar_chart: Class probability comparison (PTB-XL superclasses)**")
+            st.caption("Predicted probability across NORM, MI, STTC, CD, and HYP for all three pipelines.")
+            prob_fig = build_class_probability_figure(results)
+            st.plotly_chart(
+                prob_fig,
+                width="stretch",
+                theme="streamlit",
+                key="model_prob_plotly_chart",
+                alt="Grouped bar chart comparing class probabilities across three ECG models",
+            )
 
-    with right_col:
-        with st.container(border=True, height="stretch", key=f"preview_right_{page.slug}"):
-            st.markdown("**:material/assessment: Planned visualization panels**")
-            for item in page.planned_outputs:
-                st.markdown(f"- {item}")
+    with bench_col:
+        with st.container(border=True, height="stretch", key="model_bench_card"):
+            st.markdown("**:material/analytics: Benchmark evaluation performance**")
+            st.caption("Comparison of Accuracy, Macro F1-Score, AUROC, Sensitivity, and Specificity.")
+            bench_fig = build_benchmark_performance_figure(results)
+            st.plotly_chart(
+                bench_fig,
+                width="stretch",
+                theme="streamlit",
+                key="model_bench_plotly_chart",
+                alt="Grouped bar chart comparing benchmark evaluation metrics across three ECG models",
+            )
+
+    st.space("small")
+
+    # Row 2: Confusion Matrix Heatmap & Explainability / Feature Attribution Panel.
+    cm_col, explain_col = st.columns([1.05, 1.35], gap="medium")
+    with cm_col:
+        with st.container(border=True, height="stretch", key="model_cm_card"):
+            st.markdown("**:material/grid_view: Confusion matrix (Reliability-Guided Model)**")
+            st.caption("Sample 5×5 evaluation matrix across PTB-XL diagnostic superclasses.")
+            cm_fig = build_confusion_matrix_figure(results)
+            st.plotly_chart(
+                cm_fig,
+                width="stretch",
+                theme="streamlit",
+                key="model_cm_plotly_chart",
+                alt="5x5 confusion matrix heatmap for the Reliability-Guided Hybrid ECG model",
+            )
+
+    with explain_col:
+        with st.container(border=True, height="stretch", key="model_explain_card_main"):
+            hdr_exp, mode_exp = st.columns([1.2, 1.2], vertical_alignment="center")
+            with hdr_exp:
+                st.markdown("**:material/insights: Explainability & attribution**")
+            with mode_exp:
+                explain_mode = st.segmented_control(
+                    "Attribution view",
+                    options=["Feature Attributions (SHAP)", "Lead Importance (Grad-CAM)"],
+                    default="Feature Attributions (SHAP)",
+                    label_visibility="collapsed",
+                    key="model_explain_mode",
+                )
+                if explain_mode is None:
+                    explain_mode = "Feature Attributions (SHAP)"
+
+            if explain_mode == "Feature Attributions (SHAP)":
+                st.caption(
+                    "High-reliability features (teal) drive the prediction while low-reliability "
+                    "noisy ST features (red) are attenuated by the reliability gate."
+                )
+                exp_fig = build_feature_attribution_figure(results)
+                alt_text = "Horizontal bar chart of SHAP-style feature attribution weights colored by reliability tier"
+            else:
+                st.caption(
+                    "Lead-level importance weights showing clean leads (Lead II, I, V6) prioritized "
+                    "over artifact-affected V2."
+                )
+                exp_fig = build_lead_attribution_figure(results)
+                alt_text = "Bar chart of Grad-CAM style 12-lead importance weights colored by lead quality"
+
+            st.plotly_chart(
+                exp_fig,
+                width="stretch",
+                theme="streamlit",
+                key="model_explain_plotly_chart",
+                alt=alt_text,
+            )
+
+    st.space("small")
+
+    # Summary Comparison Table + CSV Export.
+    with st.container(border=True, key="model_table_card"):
+        tbl_hdr, dl_col = st.columns([3, 1], vertical_alignment="center")
+        with tbl_hdr:
+            st.markdown("**:material/table_chart: Model comparison summary table**")
+            st.caption("Consolidated per-record predictions, reliability gating status, and benchmark metrics.")
+        with dl_col:
+            csv_bytes = summary_df.to_csv(index=False).encode("utf-8")
+            with st.container(horizontal=True, horizontal_alignment="right"):
+                st.download_button(
+                    "Export CSV",
+                    data=csv_bytes,
+                    file_name="synthetic_model_comparison_summary.csv",
+                    mime="text/csv",
+                    icon=":material/download:",
+                    key="model_csv_download",
+                )
+
+        st.dataframe(
+            summary_df,
+            hide_index=True,
+            width="stretch",
+            column_config={
+                "Confidence Score": st.column_config.NumberColumn(format="%.2f"),
+                "Accuracy": st.column_config.NumberColumn(format="%.2f"),
+                "Macro F1-Score": st.column_config.NumberColumn(format="%.2f"),
+                "AUROC": st.column_config.NumberColumn(format="%.2f"),
+                "Sensitivity (Recall)": st.column_config.NumberColumn(format="%.2f"),
+                "Specificity": st.column_config.NumberColumn(format="%.2f"),
+            },
+            alt="Summary comparison table of Conventional ML, Standard 1D-CNN, and Reliability-Guided Hybrid models",
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -1529,21 +2110,30 @@ def main() -> None:
     _init_session_state()
     apply_subtle_card_shadows()
 
-    selected_page_name = render_sidebar()
+    record_options, diagnostics = get_available_records_cached()
+    selected_page_name, selected_option = render_sidebar(record_options, diagnostics)
+    bundle = get_pipeline_bundle_cached(
+        option_id=selected_option.option_id,
+        label=selected_option.label,
+        source_type=selected_option.source_type,
+        record_path=selected_option.record_path,
+        dataset_dir=selected_option.dataset_dir,
+    )
+
     render_app_header()
     st.space("small")
 
     active_page = PAGE_LOOKUP[selected_page_name]
     if active_page.name == "Overview":
-        render_overview_page()
+        render_overview_page(bundle, diagnostics)
     elif active_page.name == "ECG Viewer":
-        render_ecg_viewer_page(active_page)
+        render_ecg_viewer_page(active_page, bundle)
     elif active_page.name == "Feature Analysis":
-        render_feature_analysis_page(active_page)
+        render_feature_analysis_page(active_page, bundle)
     elif active_page.name == "Reliability Analysis":
-        render_reliability_analysis_page(active_page)
+        render_reliability_analysis_page(active_page, bundle)
     else:
-        render_placeholder_page(active_page)
+        render_model_results_page(active_page)
 
 
 if __name__ == "__main__":
