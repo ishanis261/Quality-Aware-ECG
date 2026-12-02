@@ -1,0 +1,214 @@
+record_id,feature_group,feature_name,lead,beat_number,measurement_value,source_status,availability_status,confidence_flag,beat_status,matching_status,lead_reliability_score,feature_reliability_score,reliability_note
+00011_hr,per_lead_features,mean_amplitude_mv,I,,-0.0011625533,available,available,,,,0.74430166,0.74430166,lead reliability applied
+00011_hr,per_lead_features,standard_deviation_mv,I,,0.10994187,available,available,,,,0.74430166,0.74430166,lead reliability applied
+00011_hr,per_lead_features,minimum_amplitude_mv,I,,-0.13236364,available,available,,,,0.74430166,0.74430166,lead reliability applied
+00011_hr,per_lead_features,maximum_amplitude_mv,I,,0.57914288,available,available,,,,0.74430166,0.74430166,lead reliability applied
+00011_hr,per_lead_features,rms_amplitude_mv,I,,0.10994802,available,available,,,,0.74430166,0.74430166,lead reliability applied
+00011_hr,per_lead_features,dominant_frequency_hz,I,,1.2207031,available,available,,,,0.74430166,0.74430166,lead reliability applied
+00011_hr,per_lead_features,spectral_entropy_normalized,I,,0.77510612,available,available,,,,0.74430166,0.74430166,lead reliability applied
+00011_hr,per_lead_features,total_spectral_power_mv2,I,,0.011754149,available,available,,,,0.74430166,0.74430166,lead reliability applied
+00011_hr,per_lead_features,power_frequency_range_low_hz,I,,0.5,available,available,,,,0.74430166,0.74430166,lead reliability applied
+00011_hr,per_lead_features,power_frequency_range_high_hz,I,,40,available,available,,,,0.74430166,0.74430166,lead reliability applied
+00011_hr,per_lead_features,psd_frequency_resolution_hz,I,,0.24414062,available,available,,,,0.74430166,0.74430166,lead reliability applied
+00011_hr,per_lead_features,psd_nperseg_samples,I,,2048,available,available,,,,0.74430166,0.74430166,lead reliability applied
+00011_hr,per_lead_features,mean_amplitude_mv,II,,-0.0012647257,available,available,,,,0.66079622,0.66079622,lead reliability applied
+00011_hr,per_lead_features,standard_deviation_mv,II,,0.16832897,available,available,,,,0.66079622,0.66079622,lead reliability applied
+00011_hr,per_lead_features,minimum_amplitude_mv,II,,-0.31365033,available,available,,,,0.66079622,0.66079622,lead reliability applied
+00011_hr,per_lead_features,maximum_amplitude_mv,II,,0.97292816,available,available,,,,0.66079622,0.66079622,lead reliability applied
+00011_hr,per_lead_features,rms_amplitude_mv,II,,0.16833373,available,available,,,,0.66079622,0.66079622,lead reliability applied
+00011_hr,per_lead_features,dominant_frequency_hz,II,,0.73242188,available,available,,,,0.66079622,0.66079622,lead reliability applied
+00011_hr,per_lead_features,spectral_entropy_normalized,II,,0.78590227,available,available,,,,0.66079622,0.66079622,lead reliability applied
+00011_hr,per_lead_features,total_spectral_power_mv2,II,,0.027080202,available,available,,,,0.66079622,0.66079622,lead reliability applied
+00011_hr,per_lead_features,power_frequency_range_low_hz,II,,0.5,available,available,,,,0.66079622,0.66079622,lead reliability applied
+00011_hr,per_lead_features,power_frequency_range_high_hz,II,,40,available,available,,,,0.66079622,0.66079622,lead reliability applied
+00011_hr,per_lead_features,psd_frequency_resolution_hz,II,,0.24414062,available,available,,,,0.66079622,0.66079622,lead reliability applied
+00011_hr,per_lead_features,psd_nperseg_samples,II,,2048,available,available,,,,0.66079622,0.66079622,lead reliability applied
+00011_hr,per_lead_features,mean_amplitude_mv,III,,-0.00010304806,available,available,,,,0.52709141,0.52709141,lead reliability applied
+00011_hr,per_lead_features,standard_deviation_mv,III,,0.094464494,available,available,,,,0.52709141,0.52709141,lead reliability applied
+00011_hr,per_lead_features,minimum_amplitude_mv,III,,-0.29866347,available,available,,,,0.52709141,0.52709141,lead reliability applied
+00011_hr,per_lead_features,maximum_amplitude_mv,III,,0.44604002,available,available,,,,0.52709141,0.52709141,lead reliability applied
+00011_hr,per_lead_features,rms_amplitude_mv,III,,0.09446455,available,available,,,,0.52709141,0.52709141,lead reliability applied
+00011_hr,per_lead_features,dominant_frequency_hz,III,,0.73242188,available,available,,,,0.52709141,0.52709141,lead reliability applied
+00011_hr,per_lead_features,spectral_entropy_normalized,III,,0.64475917,available,available,,,,0.52709141,0.52709141,lead reliability applied
+00011_hr,per_lead_features,total_spectral_power_mv2,III,,0.0073979297,available,available,,,,0.52709141,0.52709141,lead reliability applied
+00011_hr,per_lead_features,power_frequency_range_low_hz,III,,0.5,available,available,,,,0.52709141,0.52709141,lead reliability applied
+00011_hr,per_lead_features,power_frequency_range_high_hz,III,,40,available,available,,,,0.52709141,0.52709141,lead reliability applied
+00011_hr,per_lead_features,psd_frequency_resolution_hz,III,,0.24414062,available,available,,,,0.52709141,0.52709141,lead reliability applied
+00011_hr,per_lead_features,psd_nperseg_samples,III,,2048,available,available,,,,0.52709141,0.52709141,lead reliability applied
+00011_hr,per_lead_features,mean_amplitude_mv,AVR,,0.0012108891,available,available,,,,0.71897372,0.71897372,lead reliability applied
+00011_hr,per_lead_features,standard_deviation_mv,AVR,,0.13415369,available,available,,,,0.71897372,0.71897372,lead reliability applied
+00011_hr,per_lead_features,minimum_amplitude_mv,AVR,,-0.76563275,available,available,,,,0.71897372,0.71897372,lead reliability applied
+00011_hr,per_lead_features,maximum_amplitude_mv,AVR,,0.19520376,available,available,,,,0.71897372,0.71897372,lead reliability applied
+00011_hr,per_lead_features,rms_amplitude_mv,AVR,,0.13415916,available,available,,,,0.71897372,0.71897372,lead reliability applied
+00011_hr,per_lead_features,dominant_frequency_hz,AVR,,1.2207031,available,available,,,,0.71897372,0.71897372,lead reliability applied
+00011_hr,per_lead_features,spectral_entropy_normalized,AVR,,0.79520209,available,available,,,,0.71897372,0.71897372,lead reliability applied
+00011_hr,per_lead_features,total_spectral_power_mv2,AVR,,0.017582293,available,available,,,,0.71897372,0.71897372,lead reliability applied
+00011_hr,per_lead_features,power_frequency_range_low_hz,AVR,,0.5,available,available,,,,0.71897372,0.71897372,lead reliability applied
+00011_hr,per_lead_features,power_frequency_range_high_hz,AVR,,40,available,available,,,,0.71897372,0.71897372,lead reliability applied
+00011_hr,per_lead_features,psd_frequency_resolution_hz,AVR,,0.24414062,available,available,,,,0.71897372,0.71897372,lead reliability applied
+00011_hr,per_lead_features,psd_nperseg_samples,AVR,,2048,available,available,,,,0.71897372,0.71897372,lead reliability applied
+00011_hr,per_lead_features,mean_amplitude_mv,AVL,,-0.00051849819,available,available,,,,0.55288285,0.55288285,lead reliability applied
+00011_hr,per_lead_features,standard_deviation_mv,AVL,,0.058467662,available,available,,,,0.55288285,0.55288285,lead reliability applied
+00011_hr,per_lead_features,minimum_amplitude_mv,AVL,,-0.15810008,available,available,,,,0.55288285,0.55288285,lead reliability applied
+00011_hr,per_lead_features,maximum_amplitude_mv,AVL,,0.2719177,available,available,,,,0.55288285,0.55288285,lead reliability applied
+00011_hr,per_lead_features,rms_amplitude_mv,AVL,,0.058469961,available,available,,,,0.55288285,0.55288285,lead reliability applied
+00011_hr,per_lead_features,dominant_frequency_hz,AVL,,0.73242188,available,available,,,,0.55288285,0.55288285,lead reliability applied
+00011_hr,per_lead_features,spectral_entropy_normalized,AVL,,0.66179094,available,available,,,,0.55288285,0.55288285,lead reliability applied
+00011_hr,per_lead_features,total_spectral_power_mv2,AVL,,0.0028025676,available,available,,,,0.55288285,0.55288285,lead reliability applied
+00011_hr,per_lead_features,power_frequency_range_low_hz,AVL,,0.5,available,available,,,,0.55288285,0.55288285,lead reliability applied
+00011_hr,per_lead_features,power_frequency_range_high_hz,AVL,,40,available,available,,,,0.55288285,0.55288285,lead reliability applied
+00011_hr,per_lead_features,psd_frequency_resolution_hz,AVL,,0.24414062,available,available,,,,0.55288285,0.55288285,lead reliability applied
+00011_hr,per_lead_features,psd_nperseg_samples,AVL,,2048,available,available,,,,0.55288285,0.55288285,lead reliability applied
+00011_hr,per_lead_features,mean_amplitude_mv,AVF,,-0.00067589611,available,available,,,,0.60112893,0.60112893,lead reliability applied
+00011_hr,per_lead_features,standard_deviation_mv,AVF,,0.12483057,available,available,,,,0.60112893,0.60112893,lead reliability applied
+00011_hr,per_lead_features,minimum_amplitude_mv,AVF,,-0.27523681,available,available,,,,0.60112893,0.60112893,lead reliability applied
+00011_hr,per_lead_features,maximum_amplitude_mv,AVF,,0.69391366,available,available,,,,0.60112893,0.60112893,lead reliability applied
+00011_hr,per_lead_features,rms_amplitude_mv,AVF,,0.1248324,available,available,,,,0.60112893,0.60112893,lead reliability applied
+00011_hr,per_lead_features,dominant_frequency_hz,AVF,,0.73242188,available,available,,,,0.60112893,0.60112893,lead reliability applied
+00011_hr,per_lead_features,spectral_entropy_normalized,AVF,,0.75123753,available,available,,,,0.60112893,0.60112893,lead reliability applied
+00011_hr,per_lead_features,total_spectral_power_mv2,AVF,,0.014277408,available,available,,,,0.60112893,0.60112893,lead reliability applied
+00011_hr,per_lead_features,power_frequency_range_low_hz,AVF,,0.5,available,available,,,,0.60112893,0.60112893,lead reliability applied
+00011_hr,per_lead_features,power_frequency_range_high_hz,AVF,,40,available,available,,,,0.60112893,0.60112893,lead reliability applied
+00011_hr,per_lead_features,psd_frequency_resolution_hz,AVF,,0.24414062,available,available,,,,0.60112893,0.60112893,lead reliability applied
+00011_hr,per_lead_features,psd_nperseg_samples,AVF,,2048,available,available,,,,0.60112893,0.60112893,lead reliability applied
+00011_hr,per_lead_features,mean_amplitude_mv,V1,,0.00037321799,available,available,,,,0.70802946,0.70802946,lead reliability applied
+00011_hr,per_lead_features,standard_deviation_mv,V1,,0.16024939,available,available,,,,0.70802946,0.70802946,lead reliability applied
+00011_hr,per_lead_features,minimum_amplitude_mv,V1,,-1.1580364,available,available,,,,0.70802946,0.70802946,lead reliability applied
+00011_hr,per_lead_features,maximum_amplitude_mv,V1,,0.29341381,available,available,,,,0.70802946,0.70802946,lead reliability applied
+00011_hr,per_lead_features,rms_amplitude_mv,V1,,0.16024983,available,available,,,,0.70802946,0.70802946,lead reliability applied
+00011_hr,per_lead_features,dominant_frequency_hz,V1,,3.6621094,available,available,,,,0.70802946,0.70802946,lead reliability applied
+00011_hr,per_lead_features,spectral_entropy_normalized,V1,,0.85086505,available,available,,,,0.70802946,0.70802946,lead reliability applied
+00011_hr,per_lead_features,total_spectral_power_mv2,V1,,0.025986049,available,available,,,,0.70802946,0.70802946,lead reliability applied
+00011_hr,per_lead_features,power_frequency_range_low_hz,V1,,0.5,available,available,,,,0.70802946,0.70802946,lead reliability applied
+00011_hr,per_lead_features,power_frequency_range_high_hz,V1,,40,available,available,,,,0.70802946,0.70802946,lead reliability applied
+00011_hr,per_lead_features,psd_frequency_resolution_hz,V1,,0.24414062,available,available,,,,0.70802946,0.70802946,lead reliability applied
+00011_hr,per_lead_features,psd_nperseg_samples,V1,,2048,available,available,,,,0.70802946,0.70802946,lead reliability applied
+00011_hr,per_lead_features,mean_amplitude_mv,V2,,-0.002369342,available,available,,,,0.75653709,0.75653709,lead reliability applied
+00011_hr,per_lead_features,standard_deviation_mv,V2,,0.26937116,available,available,,,,0.75653709,0.75653709,lead reliability applied
+00011_hr,per_lead_features,minimum_amplitude_mv,V2,,-1.679433,available,available,,,,0.75653709,0.75653709,lead reliability applied
+00011_hr,per_lead_features,maximum_amplitude_mv,V2,,0.44958922,available,available,,,,0.75653709,0.75653709,lead reliability applied
+00011_hr,per_lead_features,rms_amplitude_mv,V2,,0.26938158,available,available,,,,0.75653709,0.75653709,lead reliability applied
+00011_hr,per_lead_features,dominant_frequency_hz,V2,,1.2207031,available,available,,,,0.75653709,0.75653709,lead reliability applied
+00011_hr,per_lead_features,spectral_entropy_normalized,V2,,0.80588224,available,available,,,,0.75653709,0.75653709,lead reliability applied
+00011_hr,per_lead_features,total_spectral_power_mv2,V2,,0.071761461,available,available,,,,0.75653709,0.75653709,lead reliability applied
+00011_hr,per_lead_features,power_frequency_range_low_hz,V2,,0.5,available,available,,,,0.75653709,0.75653709,lead reliability applied
+00011_hr,per_lead_features,power_frequency_range_high_hz,V2,,40,available,available,,,,0.75653709,0.75653709,lead reliability applied
+00011_hr,per_lead_features,psd_frequency_resolution_hz,V2,,0.24414062,available,available,,,,0.75653709,0.75653709,lead reliability applied
+00011_hr,per_lead_features,psd_nperseg_samples,V2,,2048,available,available,,,,0.75653709,0.75653709,lead reliability applied
+00011_hr,per_lead_features,mean_amplitude_mv,V3,,-0.0012391941,available,available,,,,0.68976076,0.68976076,lead reliability applied
+00011_hr,per_lead_features,standard_deviation_mv,V3,,0.14762972,available,available,,,,0.68976076,0.68976076,lead reliability applied
+00011_hr,per_lead_features,minimum_amplitude_mv,V3,,-0.31223011,available,available,,,,0.68976076,0.68976076,lead reliability applied
+00011_hr,per_lead_features,maximum_amplitude_mv,V3,,0.56093114,available,available,,,,0.68976076,0.68976076,lead reliability applied
+00011_hr,per_lead_features,rms_amplitude_mv,V3,,0.14763492,available,available,,,,0.68976076,0.68976076,lead reliability applied
+00011_hr,per_lead_features,dominant_frequency_hz,V3,,1.2207031,available,available,,,,0.68976076,0.68976076,lead reliability applied
+00011_hr,per_lead_features,spectral_entropy_normalized,V3,,0.70270063,available,available,,,,0.68976076,0.68976076,lead reliability applied
+00011_hr,per_lead_features,total_spectral_power_mv2,V3,,0.02195342,available,available,,,,0.68976076,0.68976076,lead reliability applied
+00011_hr,per_lead_features,power_frequency_range_low_hz,V3,,0.5,available,available,,,,0.68976076,0.68976076,lead reliability applied
+00011_hr,per_lead_features,power_frequency_range_high_hz,V3,,40,available,available,,,,0.68976076,0.68976076,lead reliability applied
+00011_hr,per_lead_features,psd_frequency_resolution_hz,V3,,0.24414062,available,available,,,,0.68976076,0.68976076,lead reliability applied
+00011_hr,per_lead_features,psd_nperseg_samples,V3,,2048,available,available,,,,0.68976076,0.68976076,lead reliability applied
+00011_hr,per_lead_features,mean_amplitude_mv,V4,,-0.00025020053,available,available,,,,0.69266092,0.69266092,lead reliability applied
+00011_hr,per_lead_features,standard_deviation_mv,V4,,0.20345889,available,available,,,,0.69266092,0.69266092,lead reliability applied
+00011_hr,per_lead_features,minimum_amplitude_mv,V4,,-0.26160222,available,available,,,,0.69266092,0.69266092,lead reliability applied
+00011_hr,per_lead_features,maximum_amplitude_mv,V4,,1.3261298,available,available,,,,0.69266092,0.69266092,lead reliability applied
+00011_hr,per_lead_features,rms_amplitude_mv,V4,,0.20345904,available,available,,,,0.69266092,0.69266092,lead reliability applied
+00011_hr,per_lead_features,dominant_frequency_hz,V4,,1.2207031,available,available,,,,0.69266092,0.69266092,lead reliability applied
+00011_hr,per_lead_features,spectral_entropy_normalized,V4,,0.82345683,available,available,,,,0.69266092,0.69266092,lead reliability applied
+00011_hr,per_lead_features,total_spectral_power_mv2,V4,,0.043516623,available,available,,,,0.69266092,0.69266092,lead reliability applied
+00011_hr,per_lead_features,power_frequency_range_low_hz,V4,,0.5,available,available,,,,0.69266092,0.69266092,lead reliability applied
+00011_hr,per_lead_features,power_frequency_range_high_hz,V4,,40,available,available,,,,0.69266092,0.69266092,lead reliability applied
+00011_hr,per_lead_features,psd_frequency_resolution_hz,V4,,0.24414062,available,available,,,,0.69266092,0.69266092,lead reliability applied
+00011_hr,per_lead_features,psd_nperseg_samples,V4,,2048,available,available,,,,0.69266092,0.69266092,lead reliability applied
+00011_hr,per_lead_features,mean_amplitude_mv,V5,,0.00059363695,available,available,,,,0.70876297,0.70876297,lead reliability applied
+00011_hr,per_lead_features,standard_deviation_mv,V5,,0.18317069,available,available,,,,0.70876297,0.70876297,lead reliability applied
+00011_hr,per_lead_features,minimum_amplitude_mv,V5,,-0.21290418,available,available,,,,0.70876297,0.70876297,lead reliability applied
+00011_hr,per_lead_features,maximum_amplitude_mv,V5,,1.1630507,available,available,,,,0.70876297,0.70876297,lead reliability applied
+00011_hr,per_lead_features,rms_amplitude_mv,V5,,0.18317165,available,available,,,,0.70876297,0.70876297,lead reliability applied
+00011_hr,per_lead_features,dominant_frequency_hz,V5,,1.2207031,available,available,,,,0.70876297,0.70876297,lead reliability applied
+00011_hr,per_lead_features,spectral_entropy_normalized,V5,,0.82757842,available,available,,,,0.70876297,0.70876297,lead reliability applied
+00011_hr,per_lead_features,total_spectral_power_mv2,V5,,0.034675075,available,available,,,,0.70876297,0.70876297,lead reliability applied
+00011_hr,per_lead_features,power_frequency_range_low_hz,V5,,0.5,available,available,,,,0.70876297,0.70876297,lead reliability applied
+00011_hr,per_lead_features,power_frequency_range_high_hz,V5,,40,available,available,,,,0.70876297,0.70876297,lead reliability applied
+00011_hr,per_lead_features,psd_frequency_resolution_hz,V5,,0.24414062,available,available,,,,0.70876297,0.70876297,lead reliability applied
+00011_hr,per_lead_features,psd_nperseg_samples,V5,,2048,available,available,,,,0.70876297,0.70876297,lead reliability applied
+00011_hr,per_lead_features,mean_amplitude_mv,V6,,0.00051204347,available,available,,,,0.71220984,0.71220984,lead reliability applied
+00011_hr,per_lead_features,standard_deviation_mv,V6,,0.17575976,available,available,,,,0.71220984,0.71220984,lead reliability applied
+00011_hr,per_lead_features,minimum_amplitude_mv,V6,,-0.21952782,available,available,,,,0.71220984,0.71220984,lead reliability applied
+00011_hr,per_lead_features,maximum_amplitude_mv,V6,,1.1088523,available,available,,,,0.71220984,0.71220984,lead reliability applied
+00011_hr,per_lead_features,rms_amplitude_mv,V6,,0.17576051,available,available,,,,0.71220984,0.71220984,lead reliability applied
+00011_hr,per_lead_features,dominant_frequency_hz,V6,,1.2207031,available,available,,,,0.71220984,0.71220984,lead reliability applied
+00011_hr,per_lead_features,spectral_entropy_normalized,V6,,0.82654391,available,available,,,,0.71220984,0.71220984,lead reliability applied
+00011_hr,per_lead_features,total_spectral_power_mv2,V6,,0.031153732,available,available,,,,0.71220984,0.71220984,lead reliability applied
+00011_hr,per_lead_features,power_frequency_range_low_hz,V6,,0.5,available,available,,,,0.71220984,0.71220984,lead reliability applied
+00011_hr,per_lead_features,power_frequency_range_high_hz,V6,,40,available,available,,,,0.71220984,0.71220984,lead reliability applied
+00011_hr,per_lead_features,psd_frequency_resolution_hz,V6,,0.24414062,available,available,,,,0.71220984,0.71220984,lead reliability applied
+00011_hr,per_lead_features,psd_nperseg_samples,V6,,2048,available,available,,,,0.71220984,0.71220984,lead reliability applied
+00011_hr,hrv_features,mean_rr_interval_ms,II,,603.06667,available,available,,,,0.66079622,0.66079622,exploratory HRV from a 10-second record; not clinically validated
+00011_hr,hrv_features,sdnn_ms,II,,180.87228,available,available,,,,0.66079622,0.66079622,exploratory HRV from a 10-second record; not clinically validated
+00011_hr,hrv_features,rmssd_ms,II,,213.38363,available,available,,,,0.66079622,0.66079622,exploratory HRV from a 10-second record; not clinically validated
+00011_hr,hrv_features,pnn50_percent,II,,71.428571,available,available,,,,0.66079622,0.66079622,exploratory HRV from a 10-second record; not clinically validated
+00011_hr,hrv_features,heart_rate_bpm,II,,99.491488,available,available,,,,0.66079622,0.66079622,exploratory HRV from a 10-second record; not clinically validated
+00011_hr,interval_features,rr_interval_ms,II,1,414,available,available,,complete,,0.66079622,0.66079622,lead reliability applied
+00011_hr,interval_features,pr_interval_ms,II,1,32,suspicious_within_record_low_outlier,suspicious,low,complete,matched_to_r_peak,0.66079622,0.16519906,suspicious measurement; multiplied by 0.25
+00011_hr,interval_features,qrs_duration_ms,II,1,186,valid,available,high,complete,confirmed_same_r_peak,0.66079622,0.66079622,lead reliability applied
+00011_hr,interval_features,qt_interval_ms,II,1,330,valid,available,high,complete,confirmed_same_r_peak,0.66079622,0.66079622,lead reliability applied
+00011_hr,interval_features,rr_interval_ms,II,2,580,available,available,,incomplete_boundaries,,0.66079622,0.52863698,incomplete beat; multiplied by 0.8
+00011_hr,interval_features,pr_interval_ms,II,2,,missing_boundary,unavailable,unavailable,incomplete_boundaries,no_matched_p_peak,0.66079622,0,measurement or required boundary unavailable
+00011_hr,interval_features,qrs_duration_ms,II,2,,missing_boundary,unavailable,unavailable,incomplete_boundaries,missing_qrs_boundary,0.66079622,0,measurement or required boundary unavailable
+00011_hr,interval_features,qt_interval_ms,II,2,,missing_boundary,unavailable,unavailable,incomplete_boundaries,missing_qrs_boundary,0.66079622,0,measurement or required boundary unavailable
+00011_hr,interval_features,rr_interval_ms,II,3,832,available,available,,incomplete_boundaries,,0.66079622,0.52863698,incomplete beat; multiplied by 0.8
+00011_hr,interval_features,pr_interval_ms,II,3,180,valid,available,high,incomplete_boundaries,matched_to_r_peak,0.66079622,0.52863698,incomplete beat; multiplied by 0.8
+00011_hr,interval_features,qrs_duration_ms,II,3,,missing_boundary,unavailable,unavailable,incomplete_boundaries,missing_qrs_boundary,0.66079622,0,measurement or required boundary unavailable
+00011_hr,interval_features,qt_interval_ms,II,3,,missing_boundary,unavailable,unavailable,incomplete_boundaries,missing_qrs_boundary,0.66079622,0,measurement or required boundary unavailable
+00011_hr,interval_features,rr_interval_ms,II,4,718,available,available,,incomplete_boundaries,,0.66079622,0.52863698,incomplete beat; multiplied by 0.8
+00011_hr,interval_features,pr_interval_ms,II,4,140,valid,available,high,incomplete_boundaries,matched_to_r_peak,0.66079622,0.52863698,incomplete beat; multiplied by 0.8
+00011_hr,interval_features,qrs_duration_ms,II,4,,missing_boundary,unavailable,unavailable,incomplete_boundaries,missing_qrs_boundary,0.66079622,0,measurement or required boundary unavailable
+00011_hr,interval_features,qt_interval_ms,II,4,,missing_boundary,unavailable,unavailable,incomplete_boundaries,missing_qrs_boundary,0.66079622,0,measurement or required boundary unavailable
+00011_hr,interval_features,rr_interval_ms,II,5,466,available,available,,incomplete_boundaries,,0.66079622,0.52863698,incomplete beat; multiplied by 0.8
+00011_hr,interval_features,pr_interval_ms,II,5,,missing_boundary,unavailable,unavailable,incomplete_boundaries,no_matched_p_peak,0.66079622,0,measurement or required boundary unavailable
+00011_hr,interval_features,qrs_duration_ms,II,5,,missing_boundary,unavailable,unavailable,incomplete_boundaries,missing_qrs_boundary,0.66079622,0,measurement or required boundary unavailable
+00011_hr,interval_features,qt_interval_ms,II,5,,missing_boundary,unavailable,unavailable,incomplete_boundaries,missing_qrs_boundary,0.66079622,0,measurement or required boundary unavailable
+00011_hr,interval_features,rr_interval_ms,II,6,468,available,available,,complete,,0.66079622,0.66079622,lead reliability applied
+00011_hr,interval_features,pr_interval_ms,II,6,98,valid,available,high,complete,matched_to_r_peak,0.66079622,0.66079622,lead reliability applied
+00011_hr,interval_features,qrs_duration_ms,II,6,150,valid,available,high,complete,confirmed_same_r_peak,0.66079622,0.66079622,lead reliability applied
+00011_hr,interval_features,qt_interval_ms,II,6,384,valid,available,high,complete,confirmed_same_r_peak,0.66079622,0.66079622,lead reliability applied
+00011_hr,interval_features,rr_interval_ms,II,7,568,available,available,,incomplete_boundaries,,0.66079622,0.52863698,incomplete beat; multiplied by 0.8
+00011_hr,interval_features,pr_interval_ms,II,7,18,suspicious_within_record_low_outlier,suspicious,low,incomplete_boundaries,matched_to_r_peak,0.66079622,0.13215924,suspicious measurement; multiplied by 0.25
+00011_hr,interval_features,qrs_duration_ms,II,7,,missing_boundary,unavailable,unavailable,incomplete_boundaries,missing_qrs_boundary,0.66079622,0,measurement or required boundary unavailable
+00011_hr,interval_features,qt_interval_ms,II,7,,missing_boundary,unavailable,unavailable,incomplete_boundaries,missing_qrs_boundary,0.66079622,0,measurement or required boundary unavailable
+00011_hr,interval_features,rr_interval_ms,II,8,548,available,available,,incomplete_boundaries,,0.66079622,0.52863698,incomplete beat; multiplied by 0.8
+00011_hr,interval_features,pr_interval_ms,II,8,,missing_boundary,unavailable,unavailable,incomplete_boundaries,no_matched_p_peak,0.66079622,0,measurement or required boundary unavailable
+00011_hr,interval_features,qrs_duration_ms,II,8,,missing_boundary,unavailable,unavailable,incomplete_boundaries,missing_qrs_boundary,0.66079622,0,measurement or required boundary unavailable
+00011_hr,interval_features,qt_interval_ms,II,8,,missing_boundary,unavailable,unavailable,incomplete_boundaries,missing_qrs_boundary,0.66079622,0,measurement or required boundary unavailable
+00011_hr,interval_features,rr_interval_ms,II,9,556,available,available,,incomplete_boundaries,,0.66079622,0.52863698,incomplete beat; multiplied by 0.8
+00011_hr,interval_features,pr_interval_ms,II,9,,missing_boundary,unavailable,unavailable,incomplete_boundaries,no_matched_p_peak,0.66079622,0,measurement or required boundary unavailable
+00011_hr,interval_features,qrs_duration_ms,II,9,,missing_boundary,unavailable,unavailable,incomplete_boundaries,missing_qrs_boundary,0.66079622,0,measurement or required boundary unavailable
+00011_hr,interval_features,qt_interval_ms,II,9,,missing_boundary,unavailable,unavailable,incomplete_boundaries,missing_qrs_boundary,0.66079622,0,measurement or required boundary unavailable
+00011_hr,interval_features,rr_interval_ms,II,10,446,available,available,,incomplete_boundaries,,0.66079622,0.52863698,incomplete beat; multiplied by 0.8
+00011_hr,interval_features,pr_interval_ms,II,10,,missing_boundary,unavailable,unavailable,incomplete_boundaries,no_matched_p_peak,0.66079622,0,measurement or required boundary unavailable
+00011_hr,interval_features,qrs_duration_ms,II,10,,missing_boundary,unavailable,unavailable,incomplete_boundaries,missing_qrs_boundary,0.66079622,0,measurement or required boundary unavailable
+00011_hr,interval_features,qt_interval_ms,II,10,,missing_boundary,unavailable,unavailable,incomplete_boundaries,missing_qrs_boundary,0.66079622,0,measurement or required boundary unavailable
+00011_hr,interval_features,rr_interval_ms,II,11,558,available,available,,incomplete_boundaries,,0.66079622,0.52863698,incomplete beat; multiplied by 0.8
+00011_hr,interval_features,pr_interval_ms,II,11,,missing_boundary,unavailable,unavailable,incomplete_boundaries,matched_to_r_peak,0.66079622,0,measurement or required boundary unavailable
+00011_hr,interval_features,qrs_duration_ms,II,11,,missing_boundary,unavailable,unavailable,incomplete_boundaries,missing_qrs_boundary,0.66079622,0,measurement or required boundary unavailable
+00011_hr,interval_features,qt_interval_ms,II,11,,missing_boundary,unavailable,unavailable,incomplete_boundaries,missing_qrs_boundary,0.66079622,0,measurement or required boundary unavailable
+00011_hr,interval_features,rr_interval_ms,II,12,770,available,available,,incomplete_boundaries,,0.66079622,0.52863698,incomplete beat; multiplied by 0.8
+00011_hr,interval_features,pr_interval_ms,II,12,142,valid,available,high,incomplete_boundaries,matched_to_r_peak,0.66079622,0.52863698,incomplete beat; multiplied by 0.8
+00011_hr,interval_features,qrs_duration_ms,II,12,,missing_boundary,unavailable,unavailable,incomplete_boundaries,missing_qrs_boundary,0.66079622,0,measurement or required boundary unavailable
+00011_hr,interval_features,qt_interval_ms,II,12,,missing_boundary,unavailable,unavailable,incomplete_boundaries,missing_qrs_boundary,0.66079622,0,measurement or required boundary unavailable
+00011_hr,interval_features,rr_interval_ms,II,13,490,available,available,,incomplete_boundaries,,0.66079622,0.52863698,incomplete beat; multiplied by 0.8
+00011_hr,interval_features,pr_interval_ms,II,13,,missing_boundary,unavailable,unavailable,incomplete_boundaries,no_matched_p_peak,0.66079622,0,measurement or required boundary unavailable
+00011_hr,interval_features,qrs_duration_ms,II,13,,missing_boundary,unavailable,unavailable,incomplete_boundaries,missing_qrs_boundary,0.66079622,0,measurement or required boundary unavailable
+00011_hr,interval_features,qt_interval_ms,II,13,,missing_boundary,unavailable,unavailable,incomplete_boundaries,missing_qrs_boundary,0.66079622,0,measurement or required boundary unavailable
+00011_hr,interval_features,rr_interval_ms,II,14,538,available,available,,incomplete_boundaries,,0.66079622,0.52863698,incomplete beat; multiplied by 0.8
+00011_hr,interval_features,pr_interval_ms,II,14,,missing_boundary,unavailable,unavailable,incomplete_boundaries,no_matched_p_peak,0.66079622,0,measurement or required boundary unavailable
+00011_hr,interval_features,qrs_duration_ms,II,14,,missing_boundary,unavailable,unavailable,incomplete_boundaries,missing_qrs_boundary,0.66079622,0,measurement or required boundary unavailable
+00011_hr,interval_features,qt_interval_ms,II,14,,missing_boundary,unavailable,unavailable,incomplete_boundaries,missing_qrs_boundary,0.66079622,0,measurement or required boundary unavailable
+00011_hr,interval_features,rr_interval_ms,II,15,1094,available,available,,complete,,0.66079622,0.66079622,lead reliability applied
+00011_hr,interval_features,pr_interval_ms,II,15,90,valid,available,high,complete,matched_to_r_peak,0.66079622,0.66079622,lead reliability applied
+00011_hr,interval_features,qrs_duration_ms,II,15,126,valid,available,high,complete,confirmed_same_r_peak,0.66079622,0.66079622,lead reliability applied
+00011_hr,interval_features,qt_interval_ms,II,15,324,valid,available,high,complete,confirmed_same_r_peak,0.66079622,0.66079622,lead reliability applied
+00011_hr,interval_features,rr_interval_ms,II,16,,no_following_r_peak,unavailable,,incomplete_boundaries,,0.66079622,0,measurement or required boundary unavailable
+00011_hr,interval_features,pr_interval_ms,II,16,98,valid,available,high,incomplete_boundaries,matched_to_r_peak,0.66079622,0.52863698,incomplete beat; multiplied by 0.8
+00011_hr,interval_features,qrs_duration_ms,II,16,,missing_boundary,unavailable,unavailable,incomplete_boundaries,missing_qrs_boundary,0.66079622,0,measurement or required boundary unavailable
+00011_hr,interval_features,qt_interval_ms,II,16,,missing_boundary,unavailable,unavailable,incomplete_boundaries,missing_qrs_boundary,0.66079622,0,measurement or required boundary unavailable
