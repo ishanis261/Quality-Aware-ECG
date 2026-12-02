@@ -20,9 +20,11 @@ import streamlit as st
 
 from utils.ecg_demo_data import (
     ALL_12_LEADS,
+    ClinicalFeaturesContract,
     ECGRecordingContract,
     LIMB_LEADS,
     PRECORDIAL_LEADS,
+    generate_demo_clinical_features,
     generate_synthetic_12_lead_ecg,
 )
 
@@ -56,7 +58,11 @@ def apply_subtle_card_shadows() -> None:
         [class*="st-key-preview_right_"],
         [class*="st-key-ecg_controls_card"],
         [class*="st-key-ecg_meta_card_"],
-        [class*="st-key-ecg_plot_card"] {
+        [class*="st-key-ecg_plot_card"],
+        [class*="st-key-feature_kpi_card_"],
+        [class*="st-key-feature_global_card"],
+        [class*="st-key-feature_chart_card"],
+        [class*="st-key-feature_table_card"] {
             box-shadow: 0 1px 4px rgba(15, 45, 82, 0.08);
         }
         </style>
@@ -207,6 +213,12 @@ def _set_active_page(page_name: str) -> None:
 def get_demo_ecg_recording() -> ECGRecordingContract:
     """Return cached 10 s, 500 Hz synthetic 12-lead ECG payload."""
     return generate_synthetic_12_lead_ecg(sampling_rate=500, duration_sec=10.0)
+
+
+@st.cache_data
+def get_demo_clinical_features() -> ClinicalFeaturesContract:
+    """Return cached Stage 4 placeholder clinical features payload."""
+    return generate_demo_clinical_features(st_threshold_mv=0.10)
 
 
 def _configure_ecg_axes(
@@ -412,6 +424,101 @@ def build_ecg_viewer_figure(
         plot_bgcolor="rgba(0, 0, 0, 0)",
         hovermode="x",
         dragmode="pan",
+    )
+    return fig
+
+
+def build_feature_comparison_figure(
+    features_payload: ClinicalFeaturesContract,
+    chart_mode: str,
+) -> go.Figure:
+    """Build interactive Plotly comparison chart across all 12 leads."""
+    lead_df = features_payload["lead_features"]
+    leads = lead_df["Lead"].tolist()
+    threshold = float(features_payload["st_threshold_mv"])
+
+    fig = go.Figure()
+    if chart_mode == "Wave Amplitudes (R, S, T in mV)":
+        series_specs = [
+            ("R-Peak Amplitude (mV)", "R-Peak", "#2DD4BF"),
+            ("S-Wave Amplitude (mV)", "S-Wave", "#60A5FA"),
+            ("T-Wave Amplitude (mV)", "T-Wave", "#F59E0B"),
+        ]
+        for col_name, display_name, color in series_specs:
+            fig.add_trace(
+                go.Bar(
+                    x=leads,
+                    y=lead_df[col_name],
+                    name=display_name,
+                    marker_color=color,
+                    hovertemplate=(
+                        f"<b>%{{x}}</b> — {display_name}<br>"
+                        "Amplitude: %{y:.2f} mV<extra></extra>"
+                    ),
+                )
+            )
+        fig.update_layout(
+            barmode="group",
+            yaxis_title="Amplitude (mV)",
+            legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1.0),
+        )
+    else:
+        st_values = lead_df["ST-Segment Deviation (mV)"].to_numpy()
+        exceeds = np.abs(st_values) > threshold
+        bar_colors = ["#F43F5E" if flag else "#2DD4BF" for flag in exceeds]
+
+        fig.add_trace(
+            go.Bar(
+                x=leads,
+                y=st_values,
+                name="ST-Segment Deviation",
+                marker_color=bar_colors,
+                customdata=np.where(
+                    exceeds,
+                    f"Exceeds ±{threshold:.2f} mV",
+                    f"Within ±{threshold:.2f} mV",
+                ),
+                hovertemplate=(
+                    "<b>%{x}</b><br>"
+                    "ST Deviation: %{y:+.2f} mV<br>"
+                    "Status: %{customdata}<extra></extra>"
+                ),
+                showlegend=False,
+            )
+        )
+        fig.add_hline(
+            y=threshold,
+            line_dash="dash",
+            line_color="#F43F5E",
+            line_width=1.5,
+            annotation_text=f"+{threshold:.2f} mV threshold",
+            annotation_position="top right",
+        )
+        fig.add_hline(
+            y=-threshold,
+            line_dash="dash",
+            line_color="#F43F5E",
+            line_width=1.5,
+            annotation_text=f"-{threshold:.2f} mV threshold",
+            annotation_position="bottom right",
+        )
+        fig.update_layout(
+            yaxis_title="ST-Segment Deviation (mV)",
+            yaxis_range=[-0.18, 0.18],
+        )
+
+    fig.update_xaxes(title_text="ECG Lead")
+    fig.update_yaxes(
+        zeroline=True,
+        zerolinecolor="rgba(148, 163, 184, 0.4)",
+        gridcolor="rgba(148, 163, 184, 0.15)",
+    )
+    fig.update_layout(
+        height=400,
+        margin=dict(l=55, r=25, t=42, b=50),
+        paper_bgcolor="rgba(0, 0, 0, 0)",
+        plot_bgcolor="rgba(0, 0, 0, 0)",
+        hovermode="x unified",
     )
     return fig
 
@@ -772,6 +879,148 @@ def render_ecg_viewer_page(page: PageConfig) -> None:
         )
 
 
+def render_feature_analysis_page(page: PageConfig) -> None:
+    """Render the Stage 4 interactive ECG Feature Analysis page."""
+    features_payload = get_demo_clinical_features()
+    gm = features_payload["global_metrics"]
+    global_df = features_payload["global_summary"]
+    lead_df = features_payload["lead_features"]
+    st_threshold = float(features_payload["st_threshold_mv"])
+
+    title_col, status_col = st.columns([3, 1], vertical_alignment="center")
+    with title_col:
+        st.subheader(page.name, icon=page.icon, anchor=False)
+        st.caption(page.subtitle)
+    with status_col:
+        with st.container(horizontal=True, horizontal_alignment="right"):
+            badge_label = (
+                "Demonstration Data · Synthetic"
+                if features_payload["is_synthetic"]
+                else "Extracted Features"
+            )
+            st.badge(badge_label, icon=":material/analytics:", color="green")
+
+    if features_payload["is_synthetic"]:
+        st.warning(
+            "All timing intervals, wave amplitudes, and ST deviations below are "
+            "**synthetic demonstration placeholder features**. They are NOT extracted "
+            "from a real patient recording. NeuroKit2/SciPy extraction will connect in Stage 7.",
+            title="Demonstration Data Only",
+            icon=":material/warning:",
+        )
+
+    # Top 4 KPI summary cards with normal physiological reference range subtitles.
+    kpi_items = [
+        ("Heart Rate", f"{gm['heart_rate_bpm']} BPM", "Normal: 60–100 BPM", ":material/ecg_heart:"),
+        ("PR Interval", f"{gm['pr_interval_ms']} ms", "Normal: 120–200 ms", ":material/timeline:"),
+        ("QRS Duration", f"{gm['qrs_duration_ms']} ms", "Normal: < 120 ms", ":material/analytics:"),
+        (
+            "QTc Interval (Bazett)",
+            f"{gm['qtc_bazett_ms']} ms",
+            "Normal: < 450 ms (Borderline)",
+            ":material/monitor_heart:",
+        ),
+    ]
+    kpi_cols = st.columns(4, gap="medium")
+    for idx, (col, (label, val, ref_text, icon)) in enumerate(zip(kpi_cols, kpi_items)):
+        with col:
+            with st.container(border=True, height="stretch", key=f"feature_kpi_card_{idx}"):
+                st.metric(
+                    label=label,
+                    value=val,
+                    delta=ref_text,
+                    delta_color="off",
+                    icon=icon,
+                    border=False,
+                )
+
+    st.space("small")
+
+    # Compact global intervals card covering all 7 summary rates/intervals.
+    with st.container(border=True, key="feature_global_card"):
+        st.markdown("**:material/timeline: Global cardiac intervals & timing summary**")
+        st.caption(
+            f"RR Interval: **{gm['rr_interval_ms']} ms** · "
+            f"QT Interval: **{gm['qt_interval_ms']} ms** · "
+            f"P-Wave Duration: **{gm['p_wave_duration_ms']} ms**"
+        )
+        st.dataframe(
+            global_df,
+            hide_index=True,
+            width="stretch",
+            alt="Global synthetic ECG interval and heart rate summary table",
+        )
+
+    st.space("small")
+
+    # Interactive Lead-Wise Feature Comparison Chart.
+    with st.container(border=True, key="feature_chart_card"):
+        chart_hdr_col, mode_col = st.columns([1.4, 1.6], vertical_alignment="center")
+        with chart_hdr_col:
+            st.markdown("**:material/bar_chart: Lead-wise feature comparison**")
+            st.caption("Compare morphological wave amplitudes or ST-segment deviation across all 12 leads.")
+        with mode_col:
+            chart_mode = st.segmented_control(
+                "Comparison metric",
+                options=["Wave Amplitudes (R, S, T in mV)", "ST-Segment Deviation (mV)"],
+                default="Wave Amplitudes (R, S, T in mV)",
+                key="feature_chart_mode",
+            )
+            if chart_mode is None:
+                chart_mode = "Wave Amplitudes (R, S, T in mV)"
+
+        fig = build_feature_comparison_figure(features_payload, chart_mode)
+        st.plotly_chart(
+            fig,
+            width="stretch",
+            theme="streamlit",
+            key="feature_comparison_plotly_chart",
+            alt=f"Interactive 12-lead feature comparison chart showing {chart_mode}",
+        )
+
+        exceeded_leads = lead_df.loc[
+            lead_df["ST-Segment Deviation (mV)"].abs() > st_threshold, "Lead"
+        ].tolist()
+        if chart_mode == "ST-Segment Deviation (mV)" and exceeded_leads:
+            st.caption(
+                f"Highlighted in red: {', '.join(exceeded_leads)} exceed the standard "
+                f"±{st_threshold:.2f} mV ST-segment deviation threshold (synthetic demo)."
+            )
+
+    st.space("small")
+
+    # Detailed 12-lead feature table with CSV download for research export.
+    with st.container(border=True, key="feature_table_card"):
+        tbl_hdr_col, dl_col = st.columns([3, 1], vertical_alignment="center")
+        with tbl_hdr_col:
+            st.markdown("**:material/table_chart: Detailed 12-lead feature measurements**")
+            st.caption("Per-lead wave amplitudes, ST deviation, physiological reference range, and status.")
+        with dl_col:
+            csv_data = lead_df.to_csv(index=False).encode("utf-8")
+            with st.container(horizontal=True, horizontal_alignment="right"):
+                st.download_button(
+                    "Export CSV",
+                    data=csv_data,
+                    file_name="synthetic_12_lead_ecg_features.csv",
+                    mime="text/csv",
+                    icon=":material/download:",
+                    key="feature_csv_download",
+                )
+
+        st.dataframe(
+            lead_df,
+            hide_index=True,
+            width="stretch",
+            column_config={
+                "R-Peak Amplitude (mV)": st.column_config.NumberColumn(format="%.2f"),
+                "S-Wave Amplitude (mV)": st.column_config.NumberColumn(format="%.2f"),
+                "T-Wave Amplitude (mV)": st.column_config.NumberColumn(format="%.2f"),
+                "ST-Segment Deviation (mV)": st.column_config.NumberColumn(format="%+.2f"),
+            },
+            alt="Detailed 12-lead ECG feature measurements with units, reference ranges, and status",
+        )
+
+
 def render_placeholder_page(page: PageConfig) -> None:
     """Render a consistent, structured empty-state layout for future pages."""
     title_col, status_col = st.columns([3, 1], vertical_alignment="center")
@@ -819,6 +1068,8 @@ def main() -> None:
         render_overview_page()
     elif active_page.name == "ECG Viewer":
         render_ecg_viewer_page(active_page)
+    elif active_page.name == "Feature Analysis":
+        render_feature_analysis_page(active_page)
     else:
         render_placeholder_page(active_page)
 

@@ -65,6 +65,16 @@ class ECGRecordingContract(TypedDict):
     is_synthetic: bool
 
 
+class ClinicalFeaturesContract(TypedDict):
+    """Standardized extracted-feature payload for Stage 4 UI and Stage 7 swap-in."""
+
+    global_metrics: dict[str, float | int]
+    global_summary: pd.DataFrame
+    lead_features: pd.DataFrame
+    st_threshold_mv: float
+    is_synthetic: bool
+
+
 def generate_synthetic_12_lead_ecg(
     sampling_rate: int = DEFAULT_SAMPLING_RATE_HZ,
     duration_sec: float = DEFAULT_DURATION_SEC,
@@ -141,5 +151,86 @@ def generate_synthetic_12_lead_ecg(
         "sampling_rate": int(sampling_rate),
         "duration_sec": float(duration_sec),
         "leads": list(ALL_12_LEADS),
+        "is_synthetic": True,
+    }
+
+
+def generate_demo_clinical_features(
+    st_threshold_mv: float = 0.10,
+) -> ClinicalFeaturesContract:
+    """Return structured placeholder ECG features for Stage 4 Feature Analysis.
+
+    Covers global timing intervals/rates and 12-lead morphological features
+    matching the contract expected from Member 1's NeuroKit2/SciPy extractor.
+    All values are static demonstration placeholders (`is_synthetic=True`).
+    """
+    global_metrics: dict[str, float | int] = {
+        "heart_rate_bpm": 78,
+        "rr_interval_ms": 769,
+        "pr_interval_ms": 160,
+        "qrs_duration_ms": 98,
+        "qt_interval_ms": 400,
+        "qtc_bazett_ms": 456,
+        "p_wave_duration_ms": 92,
+    }
+
+    global_summary = pd.DataFrame(
+        [
+            ("Heart Rate", 78, "BPM", "60–100 BPM", "Normal"),
+            ("RR Interval", 769, "ms", "600–1000 ms", "Normal"),
+            ("PR Interval", 160, "ms", "120–200 ms", "Normal"),
+            ("QRS Duration", 98, "ms", "< 120 ms", "Normal"),
+            ("QT Interval", 400, "ms", "350–440 ms", "Normal"),
+            ("QTc Interval (Bazett)", 456, "ms", "< 450 ms", "Borderline"),
+            ("P-Wave Duration", 92, "ms", "< 120 ms", "Normal"),
+        ],
+        columns=["Feature", "Value", "Unit", "Reference Range", "Status"],
+    )
+
+    # Lead-wise synthetic measurements across all 12 standard leads.
+    # V2 (+0.13 mV) and V3 (+0.11 mV) illustrate exceeding +/-0.10 mV threshold.
+    lead_rows = [
+        ("Lead I", 0.72, -0.10, 0.22, 0.02, "Upright QRS (Normal Axis)"),
+        ("Lead II", 1.12, -0.14, 0.30, 0.04, "Dominant R (Normal Axis)"),
+        ("Lead III", 0.44, -0.08, 0.12, -0.03, "Low-Amplitude Upright QRS"),
+        ("aVR", -0.88, 0.12, -0.25, -0.02, "Inverted Complex (Expected aVR)"),
+        ("aVL", 0.40, -0.09, 0.14, 0.01, "Upright QRS (Normal Axis)"),
+        ("aVF", 0.78, -0.11, 0.22, 0.03, "Upright QRS (Normal Axis)"),
+        ("V1", 0.22, -0.96, -0.08, 0.05, "rS Pattern (Right Precordial)"),
+        ("V2", 0.48, -0.82, 0.22, 0.13, "rS Pattern (ST > +0.10 mV)"),
+        ("V3", 0.84, -0.44, 0.30, 0.11, "RS Transition Zone (ST > +0.10 mV)"),
+        ("V4", 1.24, -0.22, 0.34, 0.06, "qR Pattern (Peak R Transition)"),
+        ("V5", 1.14, -0.12, 0.28, 0.03, "Dominant R (Lateral Precordial)"),
+        ("V6", 0.92, -0.08, 0.24, 0.01, "Upright QRS (Lateral Precordial)"),
+    ]
+
+    records: list[dict[str, object]] = []
+    for lead_name, r_amp, s_amp, t_amp, st_dev, morph in lead_rows:
+        exceeds = abs(st_dev) > st_threshold_mv
+        status = (
+            f"ST Deviation > ±{st_threshold_mv:.2f} mV"
+            if exceeds
+            else "Within Reference"
+        )
+        records.append(
+            {
+                "Lead": lead_name,
+                "R-Peak Amplitude (mV)": r_amp,
+                "S-Wave Amplitude (mV)": s_amp,
+                "T-Wave Amplitude (mV)": t_amp,
+                "ST-Segment Deviation (mV)": st_dev,
+                "Unit": "mV",
+                "ST Reference Range": f"±{st_threshold_mv:.2f} mV",
+                "QRS Axis / Morphology": morph,
+                "Status": status,
+            }
+        )
+
+    lead_features = pd.DataFrame(records)
+    return {
+        "global_metrics": global_metrics,
+        "global_summary": global_summary,
+        "lead_features": lead_features,
+        "st_threshold_mv": float(st_threshold_mv),
         "is_synthetic": True,
     }
