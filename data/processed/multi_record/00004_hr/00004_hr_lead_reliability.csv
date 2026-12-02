@@ -1,0 +1,13 @@
+lead,snr_db,baseline_wander_rms_mv,high_frequency_noise_rms_mv,original_quality_score,normalized_lead_reliability_score,normalization_method
+I,21.181699,0.0018384213,0.011111276,0.74804855,0.74804855,"identity; source quality_score already in [0, 1]"
+II,19.78802,0.014791068,0.022393792,0.70822915,0.70822915,"identity; source quality_score already in [0, 1]"
+III,18.939344,0.014823234,0.017815625,0.68398126,0.68398126,"identity; source quality_score already in [0, 1]"
+AVR,20.453232,0.0074960349,0.015271429,0.72723521,0.72723521,"identity; source quality_score already in [0, 1]"
+AVL,19.04946,0.0075541165,0.0097495734,0.68712742,0.68712742,"identity; source quality_score already in [0, 1]"
+AVF,19.329918,0.014763283,0.019459365,0.69514051,0.69514051,"identity; source quality_score already in [0, 1]"
+V1,22.01881,0.0050078526,0.0091171342,0.77196599,0.77196599,"identity; source quality_score already in [0, 1]"
+V2,22.636627,0.010649354,0.026824534,0.78961791,0.78961791,"identity; source quality_score already in [0, 1]"
+V3,23.997064,0.0071426152,0.031313762,0.82848755,0.82848755,"identity; source quality_score already in [0, 1]"
+V4,17.105238,0.020228103,0.067570575,0.63157823,0.63157823,"identity; source quality_score already in [0, 1]"
+V5,18.353588,0.013707621,0.0410179,0.66724537,0.66724537,"identity; source quality_score already in [0, 1]"
+V6,19.45364,0.0098621787,0.025903791,0.69867541,0.69867541,"identity; source quality_score already in [0, 1]"
