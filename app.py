@@ -13,6 +13,7 @@ preserving the existing dashboard design, sidebar navigation, and placeholders.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Any
 import numpy as np
 import plotly.graph_objects as go
 from plotly.subplots import make_subplots
@@ -30,6 +31,11 @@ from utils.ecg_demo_data import (
     generate_demo_model_results,
     generate_demo_reliability_analysis,
     generate_synthetic_12_lead_ecg,
+)
+from utils.pipeline_adapter import (
+    RecordOption,
+    discover_available_records,
+    load_pipeline_bundle,
 )
 
 
@@ -52,6 +58,7 @@ def apply_subtle_card_shadows() -> None:
         <style>
         [class*="st-key-header_card"],
         [class*="st-key-sidebar_identity_card"],
+        [class*="st-key-sidebar_data_card"],
         [class*="st-key-sidebar_status_card"],
         [class*="st-key-overview_welcome_card"],
         [class*="st-key-overview_info_card"],
@@ -247,6 +254,31 @@ def get_demo_reliability_analysis() -> ReliabilityAnalysisContract:
 def get_demo_model_results() -> ModelResultsContract:
     """Return cached Stage 6 placeholder model predictions & benchmarks."""
     return generate_demo_model_results()
+
+
+@st.cache_data(ttl=60)
+def get_available_records_cached() -> tuple[list[RecordOption], dict[str, Any]]:
+    """Discover available PTB-XL / processed records and synthetic demo option."""
+    return discover_available_records()
+
+
+@st.cache_data
+def get_pipeline_bundle_cached(
+    option_id: str,
+    label: str,
+    source_type: str,
+    record_path: str | None,
+    dataset_dir: str | None,
+) -> dict[str, Any]:
+    """Load and cache the full pipeline bundle for the selected record."""
+    option = RecordOption(
+        option_id=option_id,
+        label=label,
+        source_type=source_type,  # type: ignore[arg-type]
+        record_path=record_path,
+        dataset_dir=dataset_dir,
+    )
+    return load_pipeline_bundle(option)
 
 
 def _configure_ecg_axes(
@@ -1057,8 +1089,11 @@ def render_app_header() -> None:
                 st.badge("PTB-XL Framework", icon=":material/ecg_heart:", color="blue")
 
 
-def render_sidebar() -> str:
-    """Render the redesigned sidebar with project identity and navigation."""
+def render_sidebar(
+    record_options: list[RecordOption],
+    diagnostics: dict[str, Any],
+) -> tuple[str, RecordOption]:
+    """Render sidebar with project identity, navigation, and record selector."""
     with st.sidebar:
         # Small project identity card at the top of the sidebar.
         with st.container(border=True, key="sidebar_identity_card"):
@@ -1088,55 +1123,137 @@ def render_sidebar() -> str:
 
         st.space("small")
 
+        # Stage 7: Data Source / Record Selector integrated with Member 1's loader.
+        with st.container(border=True, key="sidebar_data_card"):
+            st.caption("**DATA SOURCE / RECORD SELECTOR**")
+            option_labels = [opt.label for opt in record_options]
+            selected_label = st.selectbox(
+                "Active ECG recording",
+                options=option_labels,
+                index=0,
+                key="sidebar_record_selector",
+                help="Choose an available PTB-XL recording or Synthetic Demo ECG.",
+            )
+            selected_option = next(
+                (opt for opt in record_options if opt.label == selected_label),
+                record_options[-1],
+            )
+            if selected_option.source_type == "synthetic":
+                st.badge("Synthetic Demo", icon=":material/science:", color="blue")
+            else:
+                st.badge("Real PTB-XL Source", icon=":material/database:", color="green")
+
+            if diagnostics.get("ptbxl_records_found", 0) == 0:
+                st.caption(
+                    "No local PTB-XL files found in `data/raw/` or `data/ptb-xl/`. "
+                    "Using synthetic demo fallback."
+                )
+            elif diagnostics.get("loader_error"):
+                st.caption(
+                    f"Loader note: `{diagnostics['loader_error']}`. "
+                    "Fallback active if needed."
+                )
+
+        st.space("small")
+
         # Scope reminder card at the bottom of the sidebar.
         with st.container(border=True, key="sidebar_status_card"):
-            st.caption("**Stage 3 Status**")
+            st.caption("**Stage 7 Integration**")
             st.caption(
-                "ECG Viewer active with synthetic 500 Hz demo data. "
-                "Preprocessing, feature scoring, and ML models remain disconnected."
+                "Connected to Member 1's `src/ecg_loader.py` and "
+                "`src/preprocessing.py` with automatic synthetic fallback."
             )
 
-    return st.session_state["active_page"]
+    return st.session_state["active_page"], selected_option
 
 
-def render_kpi_row() -> None:
-    """Render four rounded placeholder metric cards on the Overview page."""
+def render_kpi_row(
+    bundle: dict[str, Any],
+    diagnostics: dict[str, Any],
+) -> None:
+    """Render four rounded metric cards dynamically updated from the active bundle."""
+    is_synth = bool(bundle["is_synthetic"])
+    raw_rec = bundle["raw_recording"]
+    features = bundle["features"]
+    reliability = bundle["reliability"]
+    found_count = int(diagnostics.get("ptbxl_records_found", 0))
+
     st.subheader("System indicators", anchor=False)
-    st.caption(
-        "Placeholder status only — no PTB-XL recordings, extracted features, "
-        "signal quality indices, or model predictions are loaded in Stage 2."
-    )
+    if is_synth:
+        st.caption(
+            f"{bundle['status_message']} — Overview shows placeholder/demo indicators "
+            "until a real PTB-XL recording is loaded."
+        )
+    else:
+        st.caption(
+            f"Live metrics from **{bundle['data_source_label']}** (`{bundle['record_label']}`)."
+        )
 
-    kpis = [
-        (
-            "Total ECG Records",
-            "0 (Placeholder)",
-            "Awaiting dataset",
-            ":material/database:",
-            "Will show loaded PTB-XL recording count once data loading is integrated.",
-        ),
-        (
-            "Features Extracted",
-            "0 (Placeholder)",
-            "Not computed",
-            ":material/analytics:",
-            "Will display extracted morphological and HRV feature count.",
-        ),
-        (
-            "Signal Quality",
-            "N/A (Placeholder)",
-            "Not evaluated",
-            ":material/verified_user:",
-            "Will report signal quality index (SQI) summary after quality assessment.",
-        ),
-        (
-            "Model Pipeline Status",
-            "Standby",
-            "Stage 2 UI only",
-            ":material/neurology:",
-            "Deep learning inference pipeline is not connected yet.",
-        ),
-    ]
+    if is_synth:
+        kpis = [
+            (
+                "Total ECG Records",
+                f"{found_count} PTB-XL" if found_count > 0 else "0 (Demo mode)",
+                "Synthetic demo active",
+                ":material/database:",
+                "Number of local PTB-XL / preprocessed recordings detected on disk.",
+            ),
+            (
+                "Features Extracted",
+                "Demo (Placeholder)",
+                "Synthetic values only",
+                ":material/analytics:",
+                "Select a real PTB-XL recording in the sidebar to compute real features.",
+            ),
+            (
+                "Signal Quality",
+                "N/A (Demo mode)",
+                "Synthetic demo active",
+                ":material/verified_user:",
+                "Real signal quality index will populate when a PTB-XL record is loaded.",
+            ),
+            (
+                "Model Pipeline Status",
+                "Standby",
+                "Stage 8 ML pending",
+                ":material/neurology:",
+                "Trained model inference integration is scheduled for Stage 8.",
+            ),
+        ]
+    else:
+        n_features = len(features["global_summary"]) + len(features["lead_features"])
+        sqi_val = float(reliability["overall_sqi"])
+        sqi_tier = str(reliability["overall_tier"])
+        kpis = [
+            (
+                "Total ECG Records",
+                f"{found_count} found",
+                f"{raw_rec['sampling_rate']} Hz · {raw_rec['duration_sec']:.1f} s",
+                ":material/database:",
+                "Local PTB-XL recordings detected via Member 1's loader.",
+            ),
+            (
+                "Features Extracted",
+                f"{n_features} metrics",
+                f"HR: {features['global_metrics']['heart_rate_bpm']} BPM",
+                ":material/analytics:",
+                "Global intervals and 12-lead amplitudes from the active PTB-XL record.",
+            ),
+            (
+                "Signal Quality",
+                f"{sqi_val:.2f} SQI",
+                f"{sqi_tier} Reliability",
+                ":material/verified_user:",
+                "Signal quality derived from raw vs. preprocessed waveform residuals.",
+            ),
+            (
+                "Model Pipeline Status",
+                "Standby",
+                "Stage 8 ML pending",
+                ":material/neurology:",
+                "Trained model inference integration is scheduled for Stage 8.",
+            ),
+        ]
 
     cols = st.columns(4, gap="medium")
     for idx, (col, (label, value, delta_text, icon, help_text)) in enumerate(zip(cols, kpis)):
@@ -1206,19 +1323,19 @@ def render_workflow_section() -> None:
 # ---------------------------------------------------------------------------
 # 4. Page Views
 # ---------------------------------------------------------------------------
-def render_overview_page() -> None:
-    """Render the redesigned Overview page."""
+def render_overview_page(bundle: dict[str, Any], diagnostics: dict[str, Any]) -> None:
+    """Render the Overview page dynamically updated from the active bundle."""
     with st.container(border=True, key="overview_welcome_card"):
         st.subheader("Welcome to the research workspace", icon=":material/dashboard:", anchor=False)
         st.write(
             "This dashboard serves as the central interface for inspecting 12-lead ECG "
             "signals, signal quality indices, extracted clinical features, and "
-            "reliability-guided abnormality predictions. Use the sidebar to preview "
-            "each planned module layout."
+            "reliability-guided abnormality predictions. Use the sidebar to select a "
+            "data source and navigate between analysis modules."
         )
 
     st.space("small")
-    render_kpi_row()
+    render_kpi_row(bundle, diagnostics)
     st.space("small")
     render_workflow_section()
     st.space("small")
@@ -1250,13 +1367,11 @@ def render_overview_page() -> None:
             )
 
 
-def render_ecg_viewer_page(page: PageConfig) -> None:
-    """Render the Stage 3 interactive 12-lead synthetic ECG waveform viewer."""
-    recording = get_demo_ecg_recording()
-    fs = recording["sampling_rate"]
-    duration_sec = recording["duration_sec"]
-    total_samples = len(recording["signals"])
-    all_leads = recording["leads"]
+def render_ecg_viewer_page(page: PageConfig, bundle: dict[str, Any]) -> None:
+    """Render the interactive 12-lead ECG Viewer with Raw vs. Preprocessed toggle."""
+    raw_recording = bundle["raw_recording"]
+    proc_recording = bundle["preprocessed_recording"]
+    is_synth = bool(bundle["is_synthetic"])
 
     title_col, status_col = st.columns([3, 1], vertical_alignment="center")
     with title_col:
@@ -1264,23 +1379,36 @@ def render_ecg_viewer_page(page: PageConfig) -> None:
         st.caption(page.subtitle)
     with status_col:
         with st.container(horizontal=True, horizontal_alignment="right"):
-            badge_text = "Synthetic Demonstration Data" if recording["is_synthetic"] else "PTB-XL Recording"
-            st.badge(badge_text, icon=":material/science:", color="green")
+            badge_text = (
+                "Synthetic Demonstration Data"
+                if is_synth
+                else "Real PTB-XL Recording"
+            )
+            st.badge(
+                badge_text,
+                icon=":material/science:" if is_synth else ":material/database:",
+                color="blue" if is_synth else "green",
+            )
 
-    # Explicit disclaimer when displaying synthetic demonstration signals.
-    if recording["is_synthetic"]:
+    # Explicit disclaimer when displaying synthetic or fallback demonstration signals.
+    if is_synth:
         st.warning(
-            "This viewer currently displays **Synthetic Demonstration Data** "
-            f"({duration_sec:.1f} s at {fs} Hz). It is **NOT** a real patient "
+            f"{bundle['status_message']} It is **NOT** a real patient "
             "recording and does not represent clinical measurements or diagnostic output.",
             title="Synthetic Demonstration Data Only",
             icon=":material/warning:",
+        )
+    else:
+        st.info(
+            f"Active recording: **{bundle['record_label']}** — {bundle['status_message']}",
+            title="Real PTB-XL Recording Loaded",
+            icon=":material/check_circle:",
         )
 
     # Interactive controls card.
     with st.container(border=True, key="ecg_controls_card"):
         st.markdown("**:material/tune: Viewer controls**")
-        mode_col, leads_col = st.columns([1.2, 1.8], vertical_alignment="top")
+        mode_col, sig_col, leads_col = st.columns([1.2, 1.1, 1.5], vertical_alignment="top")
         with mode_col:
             view_mode = st.segmented_control(
                 "View mode",
@@ -1290,13 +1418,40 @@ def render_ecg_viewer_page(page: PageConfig) -> None:
             )
             if view_mode is None:
                 view_mode = VIEW_MODE_STANDARD
+        with sig_col:
+            signal_mode = st.segmented_control(
+                "Signal mode",
+                options=["Raw ECG Signal", "Preprocessed / Filtered"],
+                default="Raw ECG Signal",
+                key="ecg_signal_mode",
+                help="Toggle between raw loaded signal and Member 1's 0.5–40 Hz Butterworth output.",
+            )
+            if signal_mode is None:
+                signal_mode = "Raw ECG Signal"
         with leads_col:
             focused_leads = st.multiselect(
-                "Lead selector (used in Focused Inspection mode)",
-                options=all_leads,
+                "Lead selector (Focused mode)",
+                options=raw_recording["leads"],
                 key="ecg_focused_leads",
                 help="Select one or more leads for detailed inspection in Focused mode.",
             )
+
+        recording = raw_recording
+        if signal_mode == "Preprocessed / Filtered":
+            if proc_recording is not None:
+                recording = proc_recording
+                st.caption(f"Filter active: **{bundle['preprocessing_note']}**")
+            else:
+                st.info(
+                    f"Showing **Raw ECG Signal** because preprocessing could not run: "
+                    f"{bundle['preprocessing_note']}",
+                    icon=":material/info:",
+                )
+
+        fs = recording["sampling_rate"]
+        duration_sec = recording["duration_sec"]
+        total_samples = len(recording["signals"])
+        all_leads = recording["leads"]
 
         time_col, gain_col = st.columns([2, 1], vertical_alignment="center")
         with time_col:
@@ -1304,10 +1459,10 @@ def render_ecg_viewer_page(page: PageConfig) -> None:
                 "Time window / zoom (seconds)",
                 min_value=0.0,
                 max_value=duration_sec,
-                value=(0.0, 2.5),
+                value=(0.0, min(2.5, duration_sec)),
                 step=0.25,
                 key="ecg_time_window",
-                help="Set the initial visible window; pan or zoom interactively inside the plot up to 10.0 s.",
+                help="Set the initial visible window; pan or zoom interactively inside the plot.",
             )
         with gain_col:
             gain_label = st.select_slider(
@@ -1394,13 +1549,14 @@ def render_ecg_viewer_page(page: PageConfig) -> None:
         )
 
 
-def render_feature_analysis_page(page: PageConfig) -> None:
-    """Render the Stage 4 interactive ECG Feature Analysis page."""
-    features_payload = get_demo_clinical_features()
+def render_feature_analysis_page(page: PageConfig, bundle: dict[str, Any]) -> None:
+    """Render the ECG Feature Analysis page dynamically from the active bundle."""
+    features_payload: ClinicalFeaturesContract = bundle["features"]
     gm = features_payload["global_metrics"]
     global_df = features_payload["global_summary"]
     lead_df = features_payload["lead_features"]
     st_threshold = float(features_payload["st_threshold_mv"])
+    is_synth = bool(features_payload["is_synthetic"])
 
     title_col, status_col = st.columns([3, 1], vertical_alignment="center")
     with title_col:
@@ -1410,18 +1566,28 @@ def render_feature_analysis_page(page: PageConfig) -> None:
         with st.container(horizontal=True, horizontal_alignment="right"):
             badge_label = (
                 "Demonstration Data · Synthetic"
-                if features_payload["is_synthetic"]
-                else "Extracted Features"
+                if is_synth
+                else "Real PTB-XL Recording"
             )
-            st.badge(badge_label, icon=":material/analytics:", color="green")
+            st.badge(
+                badge_label,
+                icon=":material/analytics:" if is_synth else ":material/database:",
+                color="blue" if is_synth else "green",
+            )
 
-    if features_payload["is_synthetic"]:
+    if is_synth:
         st.warning(
             "All timing intervals, wave amplitudes, and ST deviations below are "
             "**synthetic demonstration placeholder features**. They are NOT extracted "
-            "from a real patient recording. NeuroKit2/SciPy extraction will connect in Stage 7.",
+            "from a real patient recording.",
             title="Demonstration Data Only",
             icon=":material/warning:",
+        )
+    else:
+        st.info(
+            f"Showing signal-derived features for **{bundle['record_label']}**.",
+            title="Real PTB-XL Feature Analysis",
+            icon=":material/check_circle:",
         )
 
     # Top 4 KPI summary cards with normal physiological reference range subtitles.
@@ -1536,9 +1702,9 @@ def render_feature_analysis_page(page: PageConfig) -> None:
         )
 
 
-def render_reliability_analysis_page(page: PageConfig) -> None:
-    """Render the Stage 5 Signal Quality & Reliability Analysis page."""
-    rel = get_demo_reliability_analysis()
+def render_reliability_analysis_page(page: PageConfig, bundle: dict[str, Any]) -> None:
+    """Render the Signal Quality & Reliability Analysis page from the active bundle."""
+    rel: ReliabilityAnalysisContract = bundle["reliability"]
     overall_sqi = float(rel["overall_sqi"])
     overall_tier = str(rel["overall_tier"])
     ind = rel["quality_indicators"]
@@ -1546,6 +1712,7 @@ def render_reliability_analysis_page(page: PageConfig) -> None:
     lead_df = rel["lead_quality"]
     high_thr = float(rel["high_threshold"])
     mod_thr = float(rel["moderate_threshold"])
+    is_synth = bool(rel["is_synthetic"])
 
     tier_badge_styles = {
         "High": ("green", ":material/check_circle:"),
@@ -1565,16 +1732,24 @@ def render_reliability_analysis_page(page: PageConfig) -> None:
                 icon=tier_icon,
                 color=tier_color,
             )
-            if rel["is_synthetic"]:
-                st.badge("Demonstration Data", icon=":material/science:", color="blue")
+            st.badge(
+                "Demonstration Data" if is_synth else "Real PTB-XL Recording",
+                icon=":material/science:" if is_synth else ":material/database:",
+                color="blue" if is_synth else "green",
+            )
 
-    if rel["is_synthetic"]:
+    if is_synth:
         st.warning(
             "Signal quality indices, artifact levels, and feature reliability weights "
-            "shown below are **synthetic demonstration placeholders** (`is_synthetic=True`). "
-            "Member 1's quality-scoring pipeline will connect here in Stage 7.",
+            "shown below are **synthetic demonstration placeholders** (`is_synthetic=True`).",
             title="Demonstration Data Only",
             icon=":material/warning:",
+        )
+    else:
+        st.info(
+            f"Showing signal quality and reliability estimates derived from **{bundle['record_label']}**.",
+            title="Real PTB-XL Signal Quality Analysis",
+            icon=":material/check_circle:",
         )
 
     # Top Summary Row: Overall SQI Gauge + Reliability Tier & Key Signal Health KPIs.
@@ -1935,19 +2110,28 @@ def main() -> None:
     _init_session_state()
     apply_subtle_card_shadows()
 
-    selected_page_name = render_sidebar()
+    record_options, diagnostics = get_available_records_cached()
+    selected_page_name, selected_option = render_sidebar(record_options, diagnostics)
+    bundle = get_pipeline_bundle_cached(
+        option_id=selected_option.option_id,
+        label=selected_option.label,
+        source_type=selected_option.source_type,
+        record_path=selected_option.record_path,
+        dataset_dir=selected_option.dataset_dir,
+    )
+
     render_app_header()
     st.space("small")
 
     active_page = PAGE_LOOKUP[selected_page_name]
     if active_page.name == "Overview":
-        render_overview_page()
+        render_overview_page(bundle, diagnostics)
     elif active_page.name == "ECG Viewer":
-        render_ecg_viewer_page(active_page)
+        render_ecg_viewer_page(active_page, bundle)
     elif active_page.name == "Feature Analysis":
-        render_feature_analysis_page(active_page)
+        render_feature_analysis_page(active_page, bundle)
     elif active_page.name == "Reliability Analysis":
-        render_reliability_analysis_page(active_page)
+        render_reliability_analysis_page(active_page, bundle)
     else:
         render_model_results_page(active_page)
 
