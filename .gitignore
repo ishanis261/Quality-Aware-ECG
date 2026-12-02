@@ -48,4 +48,11 @@ __pycache__/
 venv old/
 .venv/
 venv/
+<<<<<<< HEAD
 .venv_old/
+=======
+.venv/
+.venv_old/
+venv/
+__pycache__/
+>>>>>>> origin/main

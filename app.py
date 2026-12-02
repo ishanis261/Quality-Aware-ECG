@@ -29,11 +29,19 @@ st.set_page_config(
 
 
 def apply_subtle_card_shadows() -> None:
+<<<<<<< HEAD
     """Add soft elevation shadows to specific keyed card containers.
 
     Theme colors, fonts, borders, and rounded corners are handled natively
     through `.streamlit/config.toml`. Only light card shadows are added here
     on explicitly keyed containers.
+=======
+    """Add soft elevation shadows to explicitly keyed card containers.
+
+    Theme colors, fonts, borders, and rounded corners are configured natively
+    in `.streamlit/config.toml`. Only light card shadows are added here on
+    keyed containers.
+>>>>>>> origin/main
     """
     st.html(
         """
