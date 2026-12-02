@@ -14,10 +14,19 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import numpy as np
-import pandas as pd
 import plotly.graph_objects as go
 from plotly.subplots import make_subplots
 import streamlit as st
+
+from utils.ecg_demo_data import (
+    ALL_12_LEADS,
+    ClinicalFeaturesContract,
+    ECGRecordingContract,
+    LIMB_LEADS,
+    PRECORDIAL_LEADS,
+    generate_demo_clinical_features,
+    generate_synthetic_12_lead_ecg,
+)
 
 
 # ---------------------------------------------------------------------------
@@ -49,7 +58,11 @@ def apply_subtle_card_shadows() -> None:
         [class*="st-key-preview_right_"],
         [class*="st-key-ecg_controls_card"],
         [class*="st-key-ecg_meta_card_"],
-        [class*="st-key-ecg_plot_card"] {
+        [class*="st-key-ecg_plot_card"],
+        [class*="st-key-feature_kpi_card_"],
+        [class*="st-key-feature_global_card"],
+        [class*="st-key-feature_chart_card"],
+        [class*="st-key-feature_table_card"] {
             box-shadow: 0 1px 4px rgba(15, 45, 82, 0.08);
         }
         </style>
@@ -167,39 +180,25 @@ PAGES: tuple[PageConfig, ...] = (
 
 PAGE_LOOKUP: dict[str, PageConfig] = {page.name: page for page in PAGES}
 
-LIMB_LEADS: tuple[str, ...] = ("I", "II", "III", "aVR", "aVL", "aVF")
-PRECORDIAL_LEADS: tuple[str, ...] = ("V1", "V2", "V3", "V4", "V5", "V6")
-ALL_12_LEADS: tuple[str, ...] = LIMB_LEADS + PRECORDIAL_LEADS
-
-DEMO_SAMPLING_FREQUENCY_HZ = 500
-DEMO_DURATION_SECONDS = 10.0
 DEMO_BASE_Y_HALF_SPAN_MV = 1.6
-
-# Relative P, Q, R, S, T wave amplitudes (in mV) per lead for synthetic demo only.
-_SYNTHETIC_LEAD_WEIGHTS: dict[str, tuple[float, float, float, float, float]] = {
-    "I": (0.10, -0.06, 0.72, -0.10, 0.22),
-    "II": (0.14, -0.08, 1.10, -0.14, 0.30),
-    "III": (0.05, -0.04, 0.42, -0.08, 0.12),
-    "aVR": (-0.11, 0.06, -0.88, 0.12, -0.24),
-    "aVL": (0.06, -0.05, 0.40, -0.09, 0.14),
-    "aVF": (0.09, -0.06, 0.76, -0.11, 0.21),
-    "V1": (0.04, 0.00, 0.26, -0.95, -0.08),
-    "V2": (0.06, 0.00, 0.52, -0.82, 0.24),
-    "V3": (0.08, -0.03, 0.85, -0.45, 0.32),
-    "V4": (0.10, -0.06, 1.22, -0.22, 0.34),
-    "V5": (0.10, -0.07, 1.12, -0.12, 0.28),
-    "V6": (0.09, -0.06, 0.90, -0.08, 0.24),
+AMPLITUDE_GAIN_OPTIONS: dict[str, float] = {
+    "0.5x": 0.5,
+    "1.0x (Standard 10 mm/mV)": 1.0,
+    "1.5x": 1.5,
+    "2.0x": 2.0,
 }
+VIEW_MODE_STANDARD = "Standard 12-Lead Report (2×6 Grid)"
+VIEW_MODE_FOCUSED = "Focused Single/Multi-Lead Inspection"
 
 
 def _init_session_state() -> None:
     """Initialize session state keys cleanly in one place."""
     if "active_page" not in st.session_state:
         st.session_state["active_page"] = "Overview"
-    if "ecg_selected_leads" not in st.session_state:
-        st.session_state["ecg_selected_leads"] = list(ALL_12_LEADS)
-    if "ecg_lead_preset" not in st.session_state:
-        st.session_state["ecg_lead_preset"] = "All 12 leads"
+    if "ecg_view_mode" not in st.session_state:
+        st.session_state["ecg_view_mode"] = VIEW_MODE_STANDARD
+    if "ecg_focused_leads" not in st.session_state:
+        st.session_state["ecg_focused_leads"] = ["Lead II", "V1", "V5"]
 
 
 def _set_active_page(page_name: str) -> None:
@@ -207,220 +206,316 @@ def _set_active_page(page_name: str) -> None:
     st.session_state["active_page"] = page_name
 
 
-def _apply_lead_preset() -> None:
-    """Update selected leads when the quick preset control changes."""
-    preset = st.session_state.get("ecg_lead_preset")
-    if preset == "All 12 leads":
-        st.session_state["ecg_selected_leads"] = list(ALL_12_LEADS)
-    elif preset == "Limb (I–aVF)":
-        st.session_state["ecg_selected_leads"] = list(LIMB_LEADS)
-    elif preset == "Precordial (V1–V6)":
-        st.session_state["ecg_selected_leads"] = list(PRECORDIAL_LEADS)
-
-
-def _sync_preset_from_multiselect() -> None:
-    """Keep the preset indicator aligned when leads are toggled manually."""
-    selected = tuple(st.session_state.get("ecg_selected_leads", ()))
-    if selected == ALL_12_LEADS:
-        st.session_state["ecg_lead_preset"] = "All 12 leads"
-    elif selected == LIMB_LEADS:
-        st.session_state["ecg_lead_preset"] = "Limb (I–aVF)"
-    elif selected == PRECORDIAL_LEADS:
-        st.session_state["ecg_lead_preset"] = "Precordial (V1–V6)"
-    else:
-        st.session_state["ecg_lead_preset"] = "Custom"
-
-
 # ---------------------------------------------------------------------------
-# 3. Synthetic ECG Signal Generation & Plotly Visualization Helpers
+# 3. Synthetic ECG Loader & Plotly Visualization Helpers
 # ---------------------------------------------------------------------------
 @st.cache_data
-def generate_synthetic_12_lead_ecg(
-    duration_seconds: float = DEMO_DURATION_SECONDS,
-    sampling_frequency: int = DEMO_SAMPLING_FREQUENCY_HZ,
-    heart_rate_bpm: float = 72.0,
-) -> tuple[np.ndarray, pd.DataFrame]:
-    """Generate a synthetic 12-lead ECG demonstration recording.
-
-    This produces mathematically synthesized P-QRS-T waveforms for UI testing
-    only. It does NOT represent a real patient recording or clinical data.
-    """
-    num_samples = int(round(duration_seconds * sampling_frequency))
-    time_seconds = np.arange(num_samples, dtype=np.float64) / float(sampling_frequency)
-
-    rr_interval = 60.0 / heart_rate_bpm
-    beat_centers = np.arange(0.45, duration_seconds + rr_interval, rr_interval)
-
-    # Accumulate normalized P, Q, R, S, and T template waves across cardiac cycles.
-    p_wave = np.zeros_like(time_seconds)
-    q_wave = np.zeros_like(time_seconds)
-    r_wave = np.zeros_like(time_seconds)
-    s_wave = np.zeros_like(time_seconds)
-    t_wave = np.zeros_like(time_seconds)
-
-    for beat_t in beat_centers:
-        dt = time_seconds - beat_t
-        p_wave += np.exp(-0.5 * ((dt + 0.16) / 0.026) ** 2)
-        q_wave += np.exp(-0.5 * ((dt + 0.030) / 0.009) ** 2)
-        r_wave += np.exp(-0.5 * (dt / 0.011) ** 2)
-        s_wave += np.exp(-0.5 * ((dt - 0.030) / 0.011) ** 2)
-        t_wave += np.exp(-0.5 * ((dt - 0.22) / 0.052) ** 2)
-
-    rng = np.random.default_rng(42)
-    lead_series: dict[str, np.ndarray] = {}
-    for idx, lead_name in enumerate(ALL_12_LEADS):
-        p_amp, q_amp, r_amp, s_amp, t_amp = _SYNTHETIC_LEAD_WEIGHTS[lead_name]
-        baseline_drift = 0.015 * np.sin(2.0 * np.pi * 0.22 * time_seconds + idx * 0.4)
-        micro_noise = 0.008 * rng.standard_normal(num_samples)
-        waveform = (
-            p_amp * p_wave
-            + q_amp * q_wave
-            + r_amp * r_wave
-            + s_amp * s_wave
-            + t_amp * t_wave
-            + baseline_drift
-            + micro_noise
-        )
-        lead_series[lead_name] = waveform
-
-    return time_seconds, pd.DataFrame(lead_series)
+def get_demo_ecg_recording() -> ECGRecordingContract:
+    """Return cached 10 s, 500 Hz synthetic 12-lead ECG payload."""
+    return generate_synthetic_12_lead_ecg(sampling_rate=500, duration_sec=10.0)
 
 
-def build_12_lead_ecg_figure(
-    time_seconds: np.ndarray,
-    signals_df: pd.DataFrame,
+@st.cache_data
+def get_demo_clinical_features() -> ClinicalFeaturesContract:
+    """Return cached Stage 4 placeholder clinical features payload."""
+    return generate_demo_clinical_features(st_threshold_mv=0.10)
+
+
+def _configure_ecg_axes(
+    fig: go.Figure,
+    row_num: int,
+    col_num: int,
+    time_window: tuple[float, float],
+    y_half_span: float,
+    is_bottom: bool,
+    show_y_title: bool,
+) -> None:
+    """Apply dark-mode-compatible ECG graph paper gridlines and axis labels."""
+    start_s, end_s = time_window
+    major_grid_color = "rgba(244, 63, 94, 0.24)"
+    minor_grid_color = "rgba(244, 63, 94, 0.09)"
+
+    fig.update_xaxes(
+        range=[start_s, end_s],
+        dtick=0.20,
+        showgrid=True,
+        gridcolor=major_grid_color,
+        gridwidth=1,
+        minor=dict(
+            dtick=0.04,
+            showgrid=True,
+            gridcolor=minor_grid_color,
+            gridwidth=0.6,
+        ),
+        showticklabels=is_bottom,
+        title_text="Time (s)" if is_bottom else None,
+        zeroline=False,
+        row=row_num,
+        col=col_num,
+    )
+    fig.update_yaxes(
+        range=[-y_half_span, y_half_span],
+        dtick=0.5,
+        showgrid=True,
+        gridcolor=major_grid_color,
+        gridwidth=1,
+        minor=dict(
+            dtick=0.1,
+            showgrid=True,
+            gridcolor=minor_grid_color,
+            gridwidth=0.6,
+        ),
+        title_text="Amplitude (mV)" if show_y_title else None,
+        zeroline=True,
+        zerolinecolor="rgba(148, 163, 184, 0.35)",
+        zerolinewidth=1,
+        row=row_num,
+        col=col_num,
+    )
+
+
+def _add_lead_trace_and_label(
+    fig: go.Figure,
+    time_sec: np.ndarray,
+    recording: ECGRecordingContract,
+    lead_name: str,
+    row_num: int,
+    col_num: int,
+    time_window: tuple[float, float],
+    y_half_span: float,
+    is_bottom: bool,
+    show_y_title: bool,
+) -> None:
+    """Add one lead trace and a top-left corner lead label to a Plotly subplot."""
+    lead_values = recording["signals"][lead_name].to_numpy()
+    fig.add_trace(
+        go.Scatter(
+            x=time_sec,
+            y=lead_values,
+            mode="lines",
+            name=lead_name,
+            line=dict(color="#2DD4BF", width=1.6),
+            hovertemplate=(
+                f"<b>{lead_name}</b><br>"
+                "Time: %{x:.3f} s<br>"
+                "Amplitude: %{y:.3f} mV"
+                "<extra></extra>"
+            ),
+            showlegend=False,
+        ),
+        row=row_num,
+        col=col_num,
+    )
+
+    _configure_ecg_axes(
+        fig=fig,
+        row_num=row_num,
+        col_num=col_num,
+        time_window=time_window,
+        y_half_span=y_half_span,
+        is_bottom=is_bottom,
+        show_y_title=show_y_title,
+    )
+
+    # Clear lead label pinned to the top-left corner inside the subplot.
+    fig.add_annotation(
+        text=f"<b>{lead_name}</b>",
+        x=0.012,
+        y=0.95,
+        xref="x domain",
+        yref="y domain",
+        xanchor="left",
+        yanchor="top",
+        showarrow=False,
+        font=dict(size=12, color="#2DD4BF"),
+        bgcolor="rgba(15, 23, 42, 0.72)",
+        bordercolor="rgba(45, 212, 191, 0.35)",
+        borderwidth=1,
+        borderpad=3,
+        row=row_num,
+        col=col_num,
+    )
+
+
+def build_ecg_viewer_figure(
+    recording: ECGRecordingContract,
+    view_mode: str,
     selected_leads: list[str] | tuple[str, ...],
     time_window: tuple[float, float],
     amplitude_gain: float = 1.0,
 ) -> go.Figure:
-    """Build an interactive two-column 12-lead Plotly ECG figure.
+    """Build an interactive Plotly ECG figure from a standardized recording dict.
 
-    Left column displays selected limb/augmented leads (I, II, III, aVR, aVL, aVF).
-    Right column displays selected precordial leads (V1, V2, V3, V4, V5, V6).
+    Supports both Standard 12-Lead Report (2x6 clinical grid) and Focused
+    Single/Multi-Lead Inspection (stacked full-width view). Full 10s data is
+    plotted so users can pan and zoom across the entire recording seamlessly.
     """
-    selected_set = set(selected_leads)
-    left_leads = [lead for lead in LIMB_LEADS if lead in selected_set]
-    right_leads = [lead for lead in PRECORDIAL_LEADS if lead in selected_set]
-
-    n_rows = max(len(left_leads), len(right_leads), 1)
-    start_s, end_s = time_window
-    mask = (time_seconds >= start_s) & (time_seconds <= end_s)
-    window_time = time_seconds[mask]
-
-    # Build subplot titles in row-major order (left column, right column).
-    subplot_titles: list[str] = []
-    for row_idx in range(n_rows):
-        left_title = f"Lead {left_leads[row_idx]}" if row_idx < len(left_leads) else ""
-        right_title = f"Lead {right_leads[row_idx]}" if row_idx < len(right_leads) else ""
-        subplot_titles.extend([left_title, right_title])
-
-    vertical_gap = 0.06 if n_rows > 1 else 0.1
-    fig = make_subplots(
-        rows=n_rows,
-        cols=2,
-        shared_xaxes=True,
-        vertical_spacing=vertical_gap,
-        horizontal_spacing=0.07,
-        subplot_titles=subplot_titles,
-    )
-
+    signals_df = recording["signals"]
+    sampling_rate = float(recording["sampling_rate"])
+    time_sec = np.arange(len(signals_df), dtype=np.float64) / sampling_rate
     y_half_span = DEMO_BASE_Y_HALF_SPAN_MV / amplitude_gain
-    window_span = max(end_s - start_s, 0.2)
-    major_x_dtick = 0.2 if window_span <= 5.0 else 0.5
-    minor_x_dtick = 0.04 if window_span <= 5.0 else 0.1
-    major_y_dtick = 0.5 if y_half_span >= 0.9 else 0.25
-    minor_y_dtick = 0.1 if y_half_span >= 0.9 else 0.05
 
-    major_grid_color = "rgba(239, 68, 68, 0.24)"
-    minor_grid_color = "rgba(239, 68, 68, 0.10)"
-
-    def _add_lead_trace(lead_name: str, row_num: int, col_num: int, is_bottom: bool) -> None:
-        lead_values = signals_df[lead_name].to_numpy()[mask]
-        fig.add_trace(
-            go.Scatter(
-                x=window_time,
-                y=lead_values,
-                mode="lines",
-                name=f"Lead {lead_name}",
-                line=dict(color="#2DD4BF", width=1.6),
-                hovertemplate=(
-                    f"<b>Lead {lead_name}</b><br>"
-                    "Time: %{x:.3f} s<br>"
-                    "Amplitude: %{y:.3f} mV"
-                    "<extra></extra>"
-                ),
-                showlegend=False,
-            ),
-            row=row_num,
-            col=col_num,
+    if view_mode == VIEW_MODE_STANDARD:
+        left_leads = list(LIMB_LEADS)
+        right_leads = list(PRECORDIAL_LEADS)
+        n_rows = 6
+        fig = make_subplots(
+            rows=n_rows,
+            cols=2,
+            shared_xaxes=True,
+            vertical_spacing=0.045,
+            horizontal_spacing=0.07,
         )
-
-        fig.update_xaxes(
-            range=[start_s, end_s],
-            dtick=major_x_dtick,
-            showgrid=True,
-            gridcolor=major_grid_color,
-            gridwidth=1,
-            minor=dict(
-                dtick=minor_x_dtick,
-                showgrid=True,
-                gridcolor=minor_grid_color,
-                gridwidth=0.6,
-            ),
-            showticklabels=is_bottom,
-            title_text="Time (s)" if is_bottom else None,
-            zeroline=False,
-            row=row_num,
-            col=col_num,
+        for idx, lead_name in enumerate(left_leads):
+            _add_lead_trace_and_label(
+                fig=fig,
+                time_sec=time_sec,
+                recording=recording,
+                lead_name=lead_name,
+                row_num=idx + 1,
+                col_num=1,
+                time_window=time_window,
+                y_half_span=y_half_span,
+                is_bottom=(idx == n_rows - 1),
+                show_y_title=True,
+            )
+        for idx, lead_name in enumerate(right_leads):
+            _add_lead_trace_and_label(
+                fig=fig,
+                time_sec=time_sec,
+                recording=recording,
+                lead_name=lead_name,
+                row_num=idx + 1,
+                col_num=2,
+                time_window=time_window,
+                y_half_span=y_half_span,
+                is_bottom=(idx == n_rows - 1),
+                show_y_title=True,
+            )
+        fig_height = 1080
+    else:
+        ordered_selected = [lead for lead in ALL_12_LEADS if lead in set(selected_leads)]
+        n_rows = max(len(ordered_selected), 1)
+        fig = make_subplots(
+            rows=n_rows,
+            cols=1,
+            shared_xaxes=True,
+            vertical_spacing=0.07 if n_rows > 1 else 0.1,
         )
-        fig.update_yaxes(
-            range=[-y_half_span, y_half_span],
-            dtick=major_y_dtick,
-            showgrid=True,
-            gridcolor=major_grid_color,
-            gridwidth=1,
-            minor=dict(
-                dtick=minor_y_dtick,
-                showgrid=True,
-                gridcolor=minor_grid_color,
-                gridwidth=0.6,
-            ),
-            title_text="Amplitude (mV)",
-            zeroline=True,
-            zerolinecolor="rgba(148, 163, 184, 0.35)",
-            zerolinewidth=1,
-            row=row_num,
-            col=col_num,
-        )
-
-    for idx, lead_name in enumerate(left_leads):
-        _add_lead_trace(
-            lead_name=lead_name,
-            row_num=idx + 1,
-            col_num=1,
-            is_bottom=(idx == len(left_leads) - 1),
-        )
-
-    for idx, lead_name in enumerate(right_leads):
-        _add_lead_trace(
-            lead_name=lead_name,
-            row_num=idx + 1,
-            col_num=2,
-            is_bottom=(idx == len(right_leads) - 1),
-        )
-
-    # Hide axes on any empty subplot cells when columns have unequal lead counts.
-    for row_idx in range(n_rows):
-        if row_idx >= len(left_leads):
-            fig.update_xaxes(visible=False, row=row_idx + 1, col=1)
-            fig.update_yaxes(visible=False, row=row_idx + 1, col=1)
-        if row_idx >= len(right_leads):
-            fig.update_xaxes(visible=False, row=row_idx + 1, col=2)
-            fig.update_yaxes(visible=False, row=row_idx + 1, col=2)
+        for idx, lead_name in enumerate(ordered_selected):
+            _add_lead_trace_and_label(
+                fig=fig,
+                time_sec=time_sec,
+                recording=recording,
+                lead_name=lead_name,
+                row_num=idx + 1,
+                col_num=1,
+                time_window=time_window,
+                y_half_span=y_half_span,
+                is_bottom=(idx == n_rows - 1),
+                show_y_title=True,
+            )
+        fig_height = max(320, n_rows * 240)
 
     fig.update_layout(
-        height=max(320, n_rows * 175),
-        margin=dict(l=55, r=25, t=42, b=45),
+        height=fig_height,
+        margin=dict(l=60, r=25, t=24, b=45),
+        paper_bgcolor="rgba(0, 0, 0, 0)",
+        plot_bgcolor="rgba(0, 0, 0, 0)",
+        hovermode="x",
+        dragmode="pan",
+    )
+    return fig
+
+
+def build_feature_comparison_figure(
+    features_payload: ClinicalFeaturesContract,
+    chart_mode: str,
+) -> go.Figure:
+    """Build interactive Plotly comparison chart across all 12 leads."""
+    lead_df = features_payload["lead_features"]
+    leads = lead_df["Lead"].tolist()
+    threshold = float(features_payload["st_threshold_mv"])
+
+    fig = go.Figure()
+    if chart_mode == "Wave Amplitudes (R, S, T in mV)":
+        series_specs = [
+            ("R-Peak Amplitude (mV)", "R-Peak", "#2DD4BF"),
+            ("S-Wave Amplitude (mV)", "S-Wave", "#60A5FA"),
+            ("T-Wave Amplitude (mV)", "T-Wave", "#F59E0B"),
+        ]
+        for col_name, display_name, color in series_specs:
+            fig.add_trace(
+                go.Bar(
+                    x=leads,
+                    y=lead_df[col_name],
+                    name=display_name,
+                    marker_color=color,
+                    hovertemplate=(
+                        f"<b>%{{x}}</b> — {display_name}<br>"
+                        "Amplitude: %{y:.2f} mV<extra></extra>"
+                    ),
+                )
+            )
+        fig.update_layout(
+            barmode="group",
+            yaxis_title="Amplitude (mV)",
+            legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1.0),
+        )
+    else:
+        st_values = lead_df["ST-Segment Deviation (mV)"].to_numpy()
+        exceeds = np.abs(st_values) > threshold
+        bar_colors = ["#F43F5E" if flag else "#2DD4BF" for flag in exceeds]
+
+        fig.add_trace(
+            go.Bar(
+                x=leads,
+                y=st_values,
+                name="ST-Segment Deviation",
+                marker_color=bar_colors,
+                customdata=np.where(
+                    exceeds,
+                    f"Exceeds ±{threshold:.2f} mV",
+                    f"Within ±{threshold:.2f} mV",
+                ),
+                hovertemplate=(
+                    "<b>%{x}</b><br>"
+                    "ST Deviation: %{y:+.2f} mV<br>"
+                    "Status: %{customdata}<extra></extra>"
+                ),
+                showlegend=False,
+            )
+        )
+        fig.add_hline(
+            y=threshold,
+            line_dash="dash",
+            line_color="#F43F5E",
+            line_width=1.5,
+            annotation_text=f"+{threshold:.2f} mV threshold",
+            annotation_position="top right",
+        )
+        fig.add_hline(
+            y=-threshold,
+            line_dash="dash",
+            line_color="#F43F5E",
+            line_width=1.5,
+            annotation_text=f"-{threshold:.2f} mV threshold",
+            annotation_position="bottom right",
+        )
+        fig.update_layout(
+            yaxis_title="ST-Segment Deviation (mV)",
+            yaxis_range=[-0.18, 0.18],
+        )
+
+    fig.update_xaxes(title_text="ECG Lead")
+    fig.update_yaxes(
+        zeroline=True,
+        zerolinecolor="rgba(148, 163, 184, 0.4)",
+        gridcolor="rgba(148, 163, 184, 0.15)",
+    )
+    fig.update_layout(
+        height=400,
+        margin=dict(l=55, r=25, t=42, b=50),
         paper_bgcolor="rgba(0, 0, 0, 0)",
         plot_bgcolor="rgba(0, 0, 0, 0)",
         hovermode="x unified",
@@ -642,81 +737,87 @@ def render_overview_page() -> None:
 
 def render_ecg_viewer_page(page: PageConfig) -> None:
     """Render the Stage 3 interactive 12-lead synthetic ECG waveform viewer."""
+    recording = get_demo_ecg_recording()
+    fs = recording["sampling_rate"]
+    duration_sec = recording["duration_sec"]
+    total_samples = len(recording["signals"])
+    all_leads = recording["leads"]
+
     title_col, status_col = st.columns([3, 1], vertical_alignment="center")
     with title_col:
         st.subheader(page.name, icon=page.icon, anchor=False)
         st.caption(page.subtitle)
     with status_col:
         with st.container(horizontal=True, horizontal_alignment="right"):
-            st.badge("Synthetic Demo · 500 Hz", icon=":material/science:", color="green")
+            badge_text = "Synthetic Demonstration Data" if recording["is_synthetic"] else "PTB-XL Recording"
+            st.badge(badge_text, icon=":material/science:", color="green")
 
-    # Explicit disclaimer that the displayed waveform is synthetic only.
-    st.warning(
-        "This viewer displays a **synthetic 12-lead ECG demonstration signal** "
-        "(10 s at 500 Hz). It is **NOT** a real patient recording and does not "
-        "represent actual clinical measurements or PTB-XL diagnostic data.",
-        title="Synthetic demonstration data only",
-        icon=":material/warning:",
-    )
-
-    # Generate cached 10-second, 500 Hz synthetic 12-lead ECG data.
-    time_seconds, signals_df = generate_synthetic_12_lead_ecg(
-        duration_seconds=DEMO_DURATION_SECONDS,
-        sampling_frequency=DEMO_SAMPLING_FREQUENCY_HZ,
-    )
+    # Explicit disclaimer when displaying synthetic demonstration signals.
+    if recording["is_synthetic"]:
+        st.warning(
+            "This viewer currently displays **Synthetic Demonstration Data** "
+            f"({duration_sec:.1f} s at {fs} Hz). It is **NOT** a real patient "
+            "recording and does not represent clinical measurements or diagnostic output.",
+            title="Synthetic Demonstration Data Only",
+            icon=":material/warning:",
+        )
 
     # Interactive controls card.
     with st.container(border=True, key="ecg_controls_card"):
         st.markdown("**:material/tune: Viewer controls**")
-        preset_col, leads_col = st.columns([1, 2], vertical_alignment="top")
-        with preset_col:
-            st.segmented_control(
-                "Lead group preset",
-                options=["All 12 leads", "Limb (I–aVF)", "Precordial (V1–V6)", "Custom"],
-                key="ecg_lead_preset",
-                on_change=_apply_lead_preset,
-                help="Quickly switch between all 12 leads, limb leads, or precordial leads.",
+        mode_col, leads_col = st.columns([1.2, 1.8], vertical_alignment="top")
+        with mode_col:
+            view_mode = st.segmented_control(
+                "View mode",
+                options=[VIEW_MODE_STANDARD, VIEW_MODE_FOCUSED],
+                key="ecg_view_mode",
+                help="Switch between the full 2×6 clinical 12-lead grid and focused lead inspection.",
             )
+            if view_mode is None:
+                view_mode = VIEW_MODE_STANDARD
         with leads_col:
-            selected_leads = st.multiselect(
-                "Select ECG leads to display",
-                options=list(ALL_12_LEADS),
-                key="ecg_selected_leads",
-                on_change=_sync_preset_from_multiselect,
-                help="Choose any subset of standard 12-lead channels.",
+            focused_leads = st.multiselect(
+                "Lead selector (used in Focused Inspection mode)",
+                options=all_leads,
+                key="ecg_focused_leads",
+                help="Select one or more leads for detailed inspection in Focused mode.",
             )
 
         time_col, gain_col = st.columns([2, 1], vertical_alignment="center")
         with time_col:
             time_window = st.slider(
-                "Time window (seconds)",
+                "Time window / zoom (seconds)",
                 min_value=0.0,
-                max_value=DEMO_DURATION_SECONDS,
-                value=(0.0, 5.0),
-                step=0.5,
+                max_value=duration_sec,
+                value=(0.0, 2.5),
+                step=0.25,
                 key="ecg_time_window",
-                help="Adjust the visible time window across the 10-second synthetic recording.",
+                help="Set the initial visible window; pan or zoom interactively inside the plot up to 10.0 s.",
             )
         with gain_col:
-            amplitude_gain = st.select_slider(
-                "Amplitude scaling (gain)",
-                options=[0.5, 0.75, 1.0, 1.5, 2.0],
-                value=1.0,
-                format_func=lambda g: f"{g:g}x (±{DEMO_BASE_Y_HALF_SPAN_MV / g:.2f} mV)",
+            gain_label = st.select_slider(
+                "Amplitude gain / scaling",
+                options=list(AMPLITUDE_GAIN_OPTIONS.keys()),
+                value="1.0x (Standard 10 mm/mV)",
                 key="ecg_amplitude_gain",
-                help="Adjust vertical display scaling while keeping true mV values on the axis.",
+                help="Dynamically scales the y-axis millivolt span while keeping true mV hover values.",
             )
 
+    amplitude_gain = AMPLITUDE_GAIN_OPTIONS[gain_label]
+    active_leads = all_leads if view_mode == VIEW_MODE_STANDARD else focused_leads
     start_s, end_s = time_window
     window_span = end_s - start_s
-    num_window_samples = int(np.sum((time_seconds >= start_s) & (time_seconds <= end_s)))
 
-    # Recording metadata strip showing sampling frequency and duration.
+    # Clean recording metadata header.
     meta_items = [
-        ("Sampling Frequency", f"{DEMO_SAMPLING_FREQUENCY_HZ} Hz", "Synthetic demo"),
-        ("Recording Duration", f"{DEMO_DURATION_SECONDS:.1f} s", f"{len(time_seconds):,} samples/lead"),
-        ("Visible Window", f"{window_span:.1f} s", f"{num_window_samples:,} samples shown"),
-        ("Leads Displayed", f"{len(selected_leads)} / 12", "Two-column 12-lead layout"),
+        ("Sampling Frequency", f"{fs} Hz", "500 Hz clinical rate"),
+        ("Duration", f"{duration_sec:.1f} s", f"Window: {start_s:.2f}s–{end_s:.2f}s"),
+        ("Total Samples", f"{total_samples:,}", "Per lead (12 channels)"),
+        (
+            "Active Leads",
+            f"{len(active_leads)} / {len(all_leads)}",
+            "2×6 Grid" if view_mode == VIEW_MODE_STANDARD else "Focused view",
+        ),
     ]
     meta_cols = st.columns(4, gap="medium")
     for idx, (col, (label, val, desc)) in enumerate(zip(meta_cols, meta_items)):
@@ -732,34 +833,35 @@ def render_ecg_viewer_page(page: PageConfig) -> None:
 
     st.space("small")
 
-    # Main 12-lead Plotly waveform display.
+    # Main interactive Plotly waveform viewer.
     with st.container(border=True, key="ecg_plot_card"):
-        if not selected_leads:
+        if not active_leads:
             st.info(
-                "Select at least one ECG lead above to display the waveform.",
+                "Select at least one ECG lead in the Lead selector above for Focused Inspection.",
                 icon=":material/info:",
             )
             return
 
         if window_span <= 0:
             st.info(
-                "Please select a time window with an end time greater than the start time.",
+                "Please choose a time window where the end time is greater than the start time.",
                 icon=":material/info:",
             )
             return
 
-        col_hdr_left, col_hdr_right = st.columns(2)
-        with col_hdr_left:
-            st.caption("**Left column:** Limb & Augmented Leads (`I, II, III, aVR, aVL, aVF`)")
-        with col_hdr_right:
-            st.caption("**Right column:** Precordial Leads (`V1, V2, V3, V4, V5, V6`)")
+        if view_mode == VIEW_MODE_STANDARD:
+            col_hdr_left, col_hdr_right = st.columns(2)
+            with col_hdr_left:
+                st.caption("**Left column:** `Lead I`, `Lead II`, `Lead III`, `aVR`, `aVL`, `aVF`")
+            with col_hdr_right:
+                st.caption("**Right column:** `V1`, `V2`, `V3`, `V4`, `V5`, `V6`")
 
-        fig = build_12_lead_ecg_figure(
-            time_seconds=time_seconds,
-            signals_df=signals_df,
-            selected_leads=selected_leads,
+        fig = build_ecg_viewer_figure(
+            recording=recording,
+            view_mode=view_mode,
+            selected_leads=active_leads,
             time_window=time_window,
-            amplitude_gain=float(amplitude_gain),
+            amplitude_gain=amplitude_gain,
         )
         st.plotly_chart(
             fig,
@@ -767,13 +869,155 @@ def render_ecg_viewer_page(page: PageConfig) -> None:
             theme="streamlit",
             key="ecg_12_lead_plotly_chart",
             alt=(
-                "Interactive 12-lead synthetic ECG waveform viewer arranged in two "
-                "columns with limb leads on the left and precordial leads on the right"
+                "Interactive synthetic 12-lead ECG waveform viewer with ECG graph paper "
+                "gridlines, time in seconds, and amplitude in millivolts"
             ),
         )
         st.caption(
-            "Tip: Drag horizontally on any waveform to zoom in time, double-click to "
-            "reset, or hover to inspect time (s) and synthetic amplitude (mV)."
+            "ECG grid: major lines every 0.20 s / 0.5 mV; minor lines every 0.04 s / 0.1 mV. "
+            "Drag to pan across the full 10.0 s recording or double-click to reset."
+        )
+
+
+def render_feature_analysis_page(page: PageConfig) -> None:
+    """Render the Stage 4 interactive ECG Feature Analysis page."""
+    features_payload = get_demo_clinical_features()
+    gm = features_payload["global_metrics"]
+    global_df = features_payload["global_summary"]
+    lead_df = features_payload["lead_features"]
+    st_threshold = float(features_payload["st_threshold_mv"])
+
+    title_col, status_col = st.columns([3, 1], vertical_alignment="center")
+    with title_col:
+        st.subheader(page.name, icon=page.icon, anchor=False)
+        st.caption(page.subtitle)
+    with status_col:
+        with st.container(horizontal=True, horizontal_alignment="right"):
+            badge_label = (
+                "Demonstration Data · Synthetic"
+                if features_payload["is_synthetic"]
+                else "Extracted Features"
+            )
+            st.badge(badge_label, icon=":material/analytics:", color="green")
+
+    if features_payload["is_synthetic"]:
+        st.warning(
+            "All timing intervals, wave amplitudes, and ST deviations below are "
+            "**synthetic demonstration placeholder features**. They are NOT extracted "
+            "from a real patient recording. NeuroKit2/SciPy extraction will connect in Stage 7.",
+            title="Demonstration Data Only",
+            icon=":material/warning:",
+        )
+
+    # Top 4 KPI summary cards with normal physiological reference range subtitles.
+    kpi_items = [
+        ("Heart Rate", f"{gm['heart_rate_bpm']} BPM", "Normal: 60–100 BPM", ":material/ecg_heart:"),
+        ("PR Interval", f"{gm['pr_interval_ms']} ms", "Normal: 120–200 ms", ":material/timeline:"),
+        ("QRS Duration", f"{gm['qrs_duration_ms']} ms", "Normal: < 120 ms", ":material/analytics:"),
+        (
+            "QTc Interval (Bazett)",
+            f"{gm['qtc_bazett_ms']} ms",
+            "Normal: < 450 ms (Borderline)",
+            ":material/monitor_heart:",
+        ),
+    ]
+    kpi_cols = st.columns(4, gap="medium")
+    for idx, (col, (label, val, ref_text, icon)) in enumerate(zip(kpi_cols, kpi_items)):
+        with col:
+            with st.container(border=True, height="stretch", key=f"feature_kpi_card_{idx}"):
+                st.metric(
+                    label=label,
+                    value=val,
+                    delta=ref_text,
+                    delta_color="off",
+                    icon=icon,
+                    border=False,
+                )
+
+    st.space("small")
+
+    # Compact global intervals card covering all 7 summary rates/intervals.
+    with st.container(border=True, key="feature_global_card"):
+        st.markdown("**:material/timeline: Global cardiac intervals & timing summary**")
+        st.caption(
+            f"RR Interval: **{gm['rr_interval_ms']} ms** · "
+            f"QT Interval: **{gm['qt_interval_ms']} ms** · "
+            f"P-Wave Duration: **{gm['p_wave_duration_ms']} ms**"
+        )
+        st.dataframe(
+            global_df,
+            hide_index=True,
+            width="stretch",
+            alt="Global synthetic ECG interval and heart rate summary table",
+        )
+
+    st.space("small")
+
+    # Interactive Lead-Wise Feature Comparison Chart.
+    with st.container(border=True, key="feature_chart_card"):
+        chart_hdr_col, mode_col = st.columns([1.4, 1.6], vertical_alignment="center")
+        with chart_hdr_col:
+            st.markdown("**:material/bar_chart: Lead-wise feature comparison**")
+            st.caption("Compare morphological wave amplitudes or ST-segment deviation across all 12 leads.")
+        with mode_col:
+            chart_mode = st.segmented_control(
+                "Comparison metric",
+                options=["Wave Amplitudes (R, S, T in mV)", "ST-Segment Deviation (mV)"],
+                default="Wave Amplitudes (R, S, T in mV)",
+                key="feature_chart_mode",
+            )
+            if chart_mode is None:
+                chart_mode = "Wave Amplitudes (R, S, T in mV)"
+
+        fig = build_feature_comparison_figure(features_payload, chart_mode)
+        st.plotly_chart(
+            fig,
+            width="stretch",
+            theme="streamlit",
+            key="feature_comparison_plotly_chart",
+            alt=f"Interactive 12-lead feature comparison chart showing {chart_mode}",
+        )
+
+        exceeded_leads = lead_df.loc[
+            lead_df["ST-Segment Deviation (mV)"].abs() > st_threshold, "Lead"
+        ].tolist()
+        if chart_mode == "ST-Segment Deviation (mV)" and exceeded_leads:
+            st.caption(
+                f"Highlighted in red: {', '.join(exceeded_leads)} exceed the standard "
+                f"±{st_threshold:.2f} mV ST-segment deviation threshold (synthetic demo)."
+            )
+
+    st.space("small")
+
+    # Detailed 12-lead feature table with CSV download for research export.
+    with st.container(border=True, key="feature_table_card"):
+        tbl_hdr_col, dl_col = st.columns([3, 1], vertical_alignment="center")
+        with tbl_hdr_col:
+            st.markdown("**:material/table_chart: Detailed 12-lead feature measurements**")
+            st.caption("Per-lead wave amplitudes, ST deviation, physiological reference range, and status.")
+        with dl_col:
+            csv_data = lead_df.to_csv(index=False).encode("utf-8")
+            with st.container(horizontal=True, horizontal_alignment="right"):
+                st.download_button(
+                    "Export CSV",
+                    data=csv_data,
+                    file_name="synthetic_12_lead_ecg_features.csv",
+                    mime="text/csv",
+                    icon=":material/download:",
+                    key="feature_csv_download",
+                )
+
+        st.dataframe(
+            lead_df,
+            hide_index=True,
+            width="stretch",
+            column_config={
+                "R-Peak Amplitude (mV)": st.column_config.NumberColumn(format="%.2f"),
+                "S-Wave Amplitude (mV)": st.column_config.NumberColumn(format="%.2f"),
+                "T-Wave Amplitude (mV)": st.column_config.NumberColumn(format="%.2f"),
+                "ST-Segment Deviation (mV)": st.column_config.NumberColumn(format="%+.2f"),
+            },
+            alt="Detailed 12-lead ECG feature measurements with units, reference ranges, and status",
         )
 
 
@@ -824,6 +1068,8 @@ def main() -> None:
         render_overview_page()
     elif active_page.name == "ECG Viewer":
         render_ecg_viewer_page(active_page)
+    elif active_page.name == "Feature Analysis":
+        render_feature_analysis_page(active_page)
     else:
         render_placeholder_page(active_page)
 
