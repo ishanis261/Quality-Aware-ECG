@@ -1,0 +1,815 @@
+{
+  "scope": "Fold-10 test evaluation; reliability model tuning uses folds 1-8 and fold 9 only.",
+  "models": {
+    "1d_cnn": {
+      "artifact_path": "D:\\miniproject\\Quality-Aware-ECG\\saved_models\\cnn_model.pt",
+      "test_metrics": {
+        "num_samples": 2158,
+        "class_names": [
+          "NORM",
+          "MI",
+          "STTC",
+          "HYP",
+          "CD"
+        ],
+        "macro_f1": 0.713005779387635,
+        "micro_f1": 0.7524146812620734,
+        "weighted_f1": 0.7622878545247912,
+        "samples_f1": 0.7639392735778278,
+        "macro_auroc": 0.9134185898358732,
+        "macro_sensitivity": 0.7972777570646418,
+        "macro_specificity": 0.8617289851796361,
+        "exact_match_accuracy": 0.5287303058387396,
+        "hamming_loss": 0.14253938832252086,
+        "per_label": {
+          "NORM": {
+            "f1": 0.8553990610328639,
+            "precision": 0.7806341045415596,
+            "sensitivity": 0.9460020768431984,
+            "specificity": 0.7857740585774059,
+            "auroc": 0.9432274490891002,
+            "positive_support": 963,
+            "negative_support": 1195,
+            "confusion_matrix": {
+              "tn": 939,
+              "fp": 256,
+              "fn": 52,
+              "tp": 911,
+              "matrix": [
+                [
+                  939,
+                  256
+                ],
+                [
+                  52,
+                  911
+                ]
+              ]
+            }
+          },
+          "MI": {
+            "f1": 0.7602131438721137,
+            "precision": 0.7430555555555556,
+            "sensitivity": 0.7781818181818182,
+            "specificity": 0.9079601990049752,
+            "auroc": 0.9287912709181366,
+            "positive_support": 550,
+            "negative_support": 1608,
+            "confusion_matrix": {
+              "tn": 1460,
+              "fp": 148,
+              "fn": 122,
+              "tp": 428,
+              "matrix": [
+                [
+                  1460,
+                  148
+                ],
+                [
+                  122,
+                  428
+                ]
+              ]
+            }
+          },
+          "STTC": {
+            "f1": 0.7610619469026548,
+            "precision": 0.7060755336617406,
+            "sensitivity": 0.8253358925143954,
+            "specificity": 0.8906536346976176,
+            "auroc": 0.9356214319298093,
+            "positive_support": 521,
+            "negative_support": 1637,
+            "confusion_matrix": {
+              "tn": 1458,
+              "fp": 179,
+              "fn": 91,
+              "tp": 430,
+              "matrix": [
+                [
+                  1458,
+                  179
+                ],
+                [
+                  91,
+                  430
+                ]
+              ]
+            }
+          },
+          "HYP": {
+            "f1": 0.4251968503937008,
+            "precision": 0.324,
+            "sensitivity": 0.6183206106870229,
+            "specificity": 0.8217299578059072,
+            "auroc": 0.8284475955808934,
+            "positive_support": 262,
+            "negative_support": 1896,
+            "confusion_matrix": {
+              "tn": 1558,
+              "fp": 338,
+              "fn": 100,
+              "tp": 162,
+              "matrix": [
+                [
+                  1558,
+                  338
+                ],
+                [
+                  100,
+                  162
+                ]
+              ]
+            }
+          },
+          "CD": {
+            "f1": 0.7631578947368421,
+            "precision": 0.7147887323943662,
+            "sensitivity": 0.8185483870967742,
+            "specificity": 0.9025270758122743,
+            "auroc": 0.9310052016614262,
+            "positive_support": 496,
+            "negative_support": 1662,
+            "confusion_matrix": {
+              "tn": 1500,
+              "fp": 162,
+              "fn": 90,
+              "tp": 406,
+              "matrix": [
+                [
+                  1500,
+                  162
+                ],
+                [
+                  90,
+                  406
+                ]
+              ]
+            }
+          }
+        },
+        "confusion_matrices": {
+          "NORM": [
+            [
+              939,
+              256
+            ],
+            [
+              52,
+              911
+            ]
+          ],
+          "MI": [
+            [
+              1460,
+              148
+            ],
+            [
+              122,
+              428
+            ]
+          ],
+          "STTC": [
+            [
+              1458,
+              179
+            ],
+            [
+              91,
+              430
+            ]
+          ],
+          "HYP": [
+            [
+              1558,
+              338
+            ],
+            [
+              100,
+              162
+            ]
+          ],
+          "CD": [
+            [
+              1500,
+              162
+            ],
+            [
+              90,
+              406
+            ]
+          ]
+        }
+      }
+    },
+    "random_forest": {
+      "artifact_path": "saved_models\\random_forest.joblib",
+      "test_metrics": {
+        "num_samples": 2158,
+        "class_names": [
+          "NORM",
+          "MI",
+          "STTC",
+          "HYP",
+          "CD"
+        ],
+        "macro_f1": 0.6458392835179543,
+        "micro_f1": 0.6746552856204859,
+        "macro_precision": 0.5968008586093849,
+        "macro_recall": 0.7061473934681981,
+        "weighted_f1": 0.6757447659810463,
+        "samples_f1": 0.6776998102299306,
+        "macro_auroc": 0.8611219201507287,
+        "macro_sensitivity": 0.7061473934681981,
+        "macro_specificity": 0.8371673419637066,
+        "exact_match_accuracy": 0.4592215013901761,
+        "hamming_loss": 0.18368860055607045,
+        "per_label": {
+          "NORM": {
+            "f1": 0.7893462469733656,
+            "precision": 0.7395644283121597,
+            "sensitivity": 0.8463136033229491,
+            "specificity": 0.7598326359832636,
+            "auroc": 0.8878330878487294,
+            "positive_support": 963,
+            "negative_support": 1195,
+            "confusion_matrix": {
+              "tn": 908,
+              "fp": 287,
+              "fn": 148,
+              "tp": 815,
+              "matrix": [
+                [
+                  908,
+                  287
+                ],
+                [
+                  148,
+                  815
+                ]
+              ]
+            }
+          },
+          "MI": {
+            "f1": 0.6151394422310758,
+            "precision": 0.5475177304964539,
+            "sensitivity": 0.7018181818181818,
+            "specificity": 0.8016169154228856,
+            "auroc": 0.8302114427860696,
+            "positive_support": 550,
+            "negative_support": 1608,
+            "confusion_matrix": {
+              "tn": 1289,
+              "fp": 319,
+              "fn": 164,
+              "tp": 386,
+              "matrix": [
+                [
+                  1289,
+                  319
+                ],
+                [
+                  164,
+                  386
+                ]
+              ]
+            }
+          },
+          "STTC": {
+            "f1": 0.6334459459459459,
+            "precision": 0.5656108597285068,
+            "sensitivity": 0.7197696737044146,
+            "specificity": 0.8240684178375076,
+            "auroc": 0.8635524231512867,
+            "positive_support": 521,
+            "negative_support": 1637,
+            "confusion_matrix": {
+              "tn": 1349,
+              "fp": 288,
+              "fn": 146,
+              "tp": 375,
+              "matrix": [
+                [
+                  1349,
+                  288
+                ],
+                [
+                  146,
+                  375
+                ]
+              ]
+            }
+          },
+          "HYP": {
+            "f1": 0.5670103092783505,
+            "precision": 0.515625,
+            "sensitivity": 0.6297709923664122,
+            "specificity": 0.9182489451476793,
+            "auroc": 0.8712798338003671,
+            "positive_support": 262,
+            "negative_support": 1896,
+            "confusion_matrix": {
+              "tn": 1741,
+              "fp": 155,
+              "fn": 97,
+              "tp": 165,
+              "matrix": [
+                [
+                  1741,
+                  155
+                ],
+                [
+                  97,
+                  165
+                ]
+              ]
+            }
+          },
+          "CD": {
+            "f1": 0.6242544731610338,
+            "precision": 0.615686274509804,
+            "sensitivity": 0.6330645161290323,
+            "specificity": 0.8820697954271961,
+            "auroc": 0.8527328131671907,
+            "positive_support": 496,
+            "negative_support": 1662,
+            "confusion_matrix": {
+              "tn": 1466,
+              "fp": 196,
+              "fn": 182,
+              "tp": 314,
+              "matrix": [
+                [
+                  1466,
+                  196
+                ],
+                [
+                  182,
+                  314
+                ]
+              ]
+            }
+          }
+        },
+        "confusion_matrices": {
+          "NORM": [
+            [
+              908,
+              287
+            ],
+            [
+              148,
+              815
+            ]
+          ],
+          "MI": [
+            [
+              1289,
+              319
+            ],
+            [
+              164,
+              386
+            ]
+          ],
+          "STTC": [
+            [
+              1349,
+              288
+            ],
+            [
+              146,
+              375
+            ]
+          ],
+          "HYP": [
+            [
+              1741,
+              155
+            ],
+            [
+              97,
+              165
+            ]
+          ],
+          "CD": [
+            [
+              1466,
+              196
+            ],
+            [
+              182,
+              314
+            ]
+          ]
+        }
+      }
+    },
+    "xgboost": {
+      "artifact_path": "saved_models\\xgboost_model.joblib",
+      "test_metrics": {
+        "num_samples": 2158,
+        "class_names": [
+          "NORM",
+          "MI",
+          "STTC",
+          "HYP",
+          "CD"
+        ],
+        "macro_f1": 0.6683748479175288,
+        "micro_f1": 0.7021133847702113,
+        "macro_precision": 0.6404995992226521,
+        "macro_recall": 0.7101801259195347,
+        "weighted_f1": 0.6998234571318754,
+        "samples_f1": 0.7040888830045456,
+        "macro_auroc": 0.8779877803517564,
+        "macro_sensitivity": 0.7101801259195347,
+        "macro_specificity": 0.8557865288686592,
+        "exact_match_accuracy": 0.4856348470806302,
+        "hamming_loss": 0.16459684893419832,
+        "per_label": {
+          "NORM": {
+            "f1": 0.8126721763085399,
+            "precision": 0.7283950617283951,
+            "sensitivity": 0.9190031152647975,
+            "specificity": 0.7238493723849372,
+            "auroc": 0.9019000073862624,
+            "positive_support": 963,
+            "negative_support": 1195,
+            "confusion_matrix": {
+              "tn": 865,
+              "fp": 330,
+              "fn": 78,
+              "tp": 885,
+              "matrix": [
+                [
+                  865,
+                  330
+                ],
+                [
+                  78,
+                  885
+                ]
+              ]
+            }
+          },
+          "MI": {
+            "f1": 0.6386020651310564,
+            "precision": 0.5669957686882934,
+            "sensitivity": 0.730909090909091,
+            "specificity": 0.8090796019900498,
+            "auroc": 0.8499423337856173,
+            "positive_support": 550,
+            "negative_support": 1608,
+            "confusion_matrix": {
+              "tn": 1301,
+              "fp": 307,
+              "fn": 148,
+              "tp": 402,
+              "matrix": [
+                [
+                  1301,
+                  307
+                ],
+                [
+                  148,
+                  402
+                ]
+              ]
+            }
+          },
+          "STTC": {
+            "f1": 0.6554121151936445,
+            "precision": 0.6790123456790124,
+            "sensitivity": 0.6333973128598849,
+            "specificity": 0.9047037263286499,
+            "auroc": 0.8829643664912995,
+            "positive_support": 521,
+            "negative_support": 1637,
+            "confusion_matrix": {
+              "tn": 1481,
+              "fp": 156,
+              "fn": 191,
+              "tp": 330,
+              "matrix": [
+                [
+                  1481,
+                  156
+                ],
+                [
+                  191,
+                  330
+                ]
+              ]
+            }
+          },
+          "HYP": {
+            "f1": 0.5728643216080402,
+            "precision": 0.5104477611940299,
+            "sensitivity": 0.6526717557251909,
+            "specificity": 0.9135021097046413,
+            "auroc": 0.8846969916578092,
+            "positive_support": 262,
+            "negative_support": 1896,
+            "confusion_matrix": {
+              "tn": 1732,
+              "fp": 164,
+              "fn": 91,
+              "tp": 171,
+              "matrix": [
+                [
+                  1732,
+                  164
+                ],
+                [
+                  91,
+                  171
+                ]
+              ]
+            }
+          },
+          "CD": {
+            "f1": 0.6623235613463626,
+            "precision": 0.7176470588235294,
+            "sensitivity": 0.6149193548387096,
+            "specificity": 0.927797833935018,
+            "auroc": 0.8704352024377935,
+            "positive_support": 496,
+            "negative_support": 1662,
+            "confusion_matrix": {
+              "tn": 1542,
+              "fp": 120,
+              "fn": 191,
+              "tp": 305,
+              "matrix": [
+                [
+                  1542,
+                  120
+                ],
+                [
+                  191,
+                  305
+                ]
+              ]
+            }
+          }
+        },
+        "confusion_matrices": {
+          "NORM": [
+            [
+              865,
+              330
+            ],
+            [
+              78,
+              885
+            ]
+          ],
+          "MI": [
+            [
+              1301,
+              307
+            ],
+            [
+              148,
+              402
+            ]
+          ],
+          "STTC": [
+            [
+              1481,
+              156
+            ],
+            [
+              191,
+              330
+            ]
+          ],
+          "HYP": [
+            [
+              1732,
+              164
+            ],
+            [
+              91,
+              171
+            ]
+          ],
+          "CD": [
+            [
+              1542,
+              120
+            ],
+            [
+              191,
+              305
+            ]
+          ]
+        }
+      }
+    },
+    "reliability_guided_full_xgboost": {
+      "artifact_path": "saved_models\\reliability_guided_xgboost_full.joblib",
+      "test_metrics": {
+        "num_samples": 2158,
+        "class_names": [
+          "NORM",
+          "MI",
+          "STTC",
+          "HYP",
+          "CD"
+        ],
+        "macro_f1": 0.6708215343516376,
+        "micro_f1": 0.7011070110701108,
+        "macro_precision": 0.6412089863065283,
+        "macro_recall": 0.7112783222538,
+        "weighted_f1": 0.7011218261656682,
+        "samples_f1": 0.6992718125248246,
+        "macro_auroc": 0.8790206534542809,
+        "macro_sensitivity": 0.7112783222538,
+        "macro_specificity": 0.8574628261311211,
+        "exact_match_accuracy": 0.4810009267840593,
+        "hamming_loss": 0.16515291936978685,
+        "per_label": {
+          "NORM": {
+            "f1": 0.8110198163363944,
+            "precision": 0.7585895117540687,
+            "sensitivity": 0.8712357217030114,
+            "specificity": 0.7765690376569038,
+            "auroc": 0.9033876875350304,
+            "positive_support": 963,
+            "negative_support": 1195,
+            "confusion_matrix": {
+              "tn": 928,
+              "fp": 267,
+              "fn": 124,
+              "tp": 839,
+              "matrix": [
+                [
+                  928,
+                  267
+                ],
+                [
+                  124,
+                  839
+                ]
+              ]
+            }
+          },
+          "MI": {
+            "f1": 0.6308518802762855,
+            "precision": 0.545816733067729,
+            "sensitivity": 0.7472727272727273,
+            "specificity": 0.7873134328358209,
+            "auroc": 0.8514767073722298,
+            "positive_support": 550,
+            "negative_support": 1608,
+            "confusion_matrix": {
+              "tn": 1266,
+              "fp": 342,
+              "fn": 139,
+              "tp": 411,
+              "matrix": [
+                [
+                  1266,
+                  342
+                ],
+                [
+                  139,
+                  411
+                ]
+              ]
+            }
+          },
+          "STTC": {
+            "f1": 0.6714031971580817,
+            "precision": 0.6247933884297521,
+            "sensitivity": 0.72552783109405,
+            "specificity": 0.8613317043372022,
+            "auroc": 0.8846621494072416,
+            "positive_support": 521,
+            "negative_support": 1637,
+            "confusion_matrix": {
+              "tn": 1410,
+              "fp": 227,
+              "fn": 143,
+              "tp": 378,
+              "matrix": [
+                [
+                  1410,
+                  227
+                ],
+                [
+                  143,
+                  378
+                ]
+              ]
+            }
+          },
+          "HYP": {
+            "f1": 0.5799256505576208,
+            "precision": 0.5652173913043478,
+            "sensitivity": 0.5954198473282443,
+            "specificity": 0.9367088607594937,
+            "auroc": 0.8846647824266436,
+            "positive_support": 262,
+            "negative_support": 1896,
+            "confusion_matrix": {
+              "tn": 1776,
+              "fp": 120,
+              "fn": 106,
+              "tp": 156,
+              "matrix": [
+                [
+                  1776,
+                  120
+                ],
+                [
+                  106,
+                  156
+                ]
+              ]
+            }
+          },
+          "CD": {
+            "f1": 0.6609071274298056,
+            "precision": 0.7116279069767442,
+            "sensitivity": 0.6169354838709677,
+            "specificity": 0.9253910950661853,
+            "auroc": 0.8709119405302591,
+            "positive_support": 496,
+            "negative_support": 1662,
+            "confusion_matrix": {
+              "tn": 1538,
+              "fp": 124,
+              "fn": 190,
+              "tp": 306,
+              "matrix": [
+                [
+                  1538,
+                  124
+                ],
+                [
+                  190,
+                  306
+                ]
+              ]
+            }
+          }
+        },
+        "confusion_matrices": {
+          "NORM": [
+            [
+              928,
+              267
+            ],
+            [
+              124,
+              839
+            ]
+          ],
+          "MI": [
+            [
+              1266,
+              342
+            ],
+            [
+              139,
+              411
+            ]
+          ],
+          "STTC": [
+            [
+              1410,
+              227
+            ],
+            [
+              143,
+              378
+            ]
+          ],
+          "HYP": [
+            [
+              1776,
+              120
+            ],
+            [
+              106,
+              156
+            ]
+          ],
+          "CD": [
+            [
+              1538,
+              124
+            ],
+            [
+              190,
+              306
+            ]
+          ]
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,53 @@
+{
+  "class_names": ["NORM", "MI", "STTC", "HYP", "CD"],
+  "probabilities": {
+    "calibrated": false,
+    "description": "Returned probabilities are the native RF/XGBoost positive-class probabilities or CNN sigmoid outputs. No post-hoc probability calibration was performed."
+  },
+  "models": {
+    "random_forest": {
+      "artifact": "../saved_models/random_forest.joblib",
+      "report": "../reports/random_forest_report.json",
+      "input_kind": "tabular_features",
+      "threshold_source": "selected_thresholds in report"
+    },
+    "xgboost": {
+      "artifact": "../saved_models/xgboost_model.joblib",
+      "report": "../reports/xgboost_report.json",
+      "input_kind": "tabular_features",
+      "threshold_source": "selected_thresholds in report"
+    },
+    "reliability_guided_xgboost_full": {
+      "artifact": "../saved_models/reliability_guided_xgboost_full.joblib",
+      "report": "../reports/reliability_guided_full_report.json",
+      "input_kind": "tabular_features_plus_reliability_score",
+      "reliability_column": "reliability_score",
+      "threshold_source": "selected_thresholds in report"
+    },
+    "cnn": {
+      "artifact": "../saved_models/cnn_model.pt",
+      "report": "../reports/cnn_training_report.json",
+      "input_kind": "preprocessed_waveform",
+      "thresholds": [0.5, 0.5, 0.5, 0.5, 0.5],
+      "threshold_source": "training/train_cnn.py default threshold=0.5; not serialized in checkpoint"
+    }
+  },
+  "tabular_feature_order": {
+    "source_of_truth": "feature_names stored inside each tabular model artifact",
+    "expected_baseline_feature_count": 183,
+    "expected_reliability_feature_count": 184,
+    "reliability_score_position": "last"
+  },
+  "cnn_preprocessing": {
+    "raw_layout": "(samples, 12 leads)",
+    "raw_dtype": "finite physical ECG values in mV",
+    "sampling_rate_hz": 500.0,
+    "sample_count": 5000,
+    "bandpass_low_hz": 0.5,
+    "bandpass_high_hz": 40.0,
+    "butterworth_order": 4,
+    "filter_mode": "scipy.signal.sosfiltfilt zero-phase",
+    "model_layout": "(batch, 12 leads, 5000 samples)",
+    "per_lead_normalization": "(x - mean over time) / (std over time + 1e-6)"
+  }
+}

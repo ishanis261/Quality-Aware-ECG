@@ -61,6 +61,7 @@ NON_FEATURE_COLS = {
 def load_feature_splits(
     features_csv: Path,
     scp_statements_path: Optional[Path] = None,
+    record_ids: Optional[set[int]] = None,
 ) -> Tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame, List[str]]:
     """Load labeled numerical ECG feature table and split using PTB-XL folds 1-8/9/10."""
     if not features_csv.is_file():
@@ -70,6 +71,13 @@ def load_feature_splits(
         )
 
     df = pd.read_csv(features_csv)
+
+    if record_ids is not None:
+        if "ecg_id" not in df.columns:
+            raise ValueError("Feature table is missing 'ecg_id'; cannot filter requested records.")
+        df = df[df["ecg_id"].isin(record_ids)].copy()
+        if df.empty:
+            raise ValueError("Filtering the feature table by requested record IDs produced no rows.")
 
     # Attach multi-label columns if only scp_codes was provided
     missing_targets = [cls for cls in DIAGNOSTIC_CLASSES if cls not in df.columns]

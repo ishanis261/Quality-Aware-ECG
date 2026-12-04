@@ -129,11 +129,20 @@ def train_reliability_guided_model(
     min_reliability_weight: float = 0.1,
     threshold: float = 0.5,
     seed: int = 42,
+    allow_reliability_subset: bool = False,
 ) -> Dict[str, object]:
     """Train a reliability-weighted multi-label XGBoost model when real reliability scores exist."""
+    reliability_ids: Optional[set[int]] = None
+    if allow_reliability_subset:
+        if reliability_csv is None:
+            raise ValueError("--allow-reliability-subset requires --reliability-csv.")
+        rel_ids = pd.read_csv(reliability_csv, usecols=["ecg_id"])
+        reliability_ids = set(pd.to_numeric(rel_ids["ecg_id"], errors="raise").astype(int))
+
     train_df, val_df, test_df, feature_cols = load_feature_splits(
         features_csv=features_csv,
         scp_statements_path=scp_statements_path,
+        record_ids=reliability_ids,
     )
 
     rel_train, rel_val, rel_test = load_real_reliability_scores(
@@ -203,6 +212,8 @@ def train_reliability_guided_model(
         "model": "reliability_guided_xgboost",
         "artifact_path": str(artifact_path),
         "reliability_column": reliability_col,
+        "reliability_subset_mode": allow_reliability_subset,
+        "reliability_record_count": int(len(train_df) + len(val_df) + len(test_df)),
         "test_metrics": metrics,
         "reliability_stratified": stratified,
         "top_features": model.get_feature_importance(top_k=20),
@@ -247,6 +258,11 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--reports-dir", type=Path, default=PROJECT_ROOT / "reports")
     parser.add_argument("--threshold", type=float, default=0.5)
     parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument(
+        "--allow-reliability-subset",
+        action="store_true",
+        help="Train only on feature rows covered by --reliability-csv; never fabricates missing scores.",
+    )
     return parser.parse_args()
 
 
@@ -261,6 +277,7 @@ def main() -> None:
         scp_statements_path=args.scp_statements,
         threshold=args.threshold,
         seed=args.seed,
+        allow_reliability_subset=args.allow_reliability_subset,
     )
 
 

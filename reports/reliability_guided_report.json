@@ -1,0 +1,691 @@
+{
+  "model": "reliability_guided_xgboost",
+  "artifact_path": "saved_models\\reliability_guided_xgboost.joblib",
+  "reliability_column": "reliability_score",
+  "reliability_subset_mode": true,
+  "reliability_record_count": 3750,
+  "test_metrics": {
+    "num_samples": 483,
+    "class_names": [
+      "NORM",
+      "MI",
+      "STTC",
+      "HYP",
+      "CD"
+    ],
+    "macro_f1": 0.578709541539283,
+    "micro_f1": 0.658008658008658,
+    "macro_precision": 0.6300508641685112,
+    "macro_recall": 0.5445679399796338,
+    "weighted_f1": 0.6423719193212791,
+    "samples_f1": 0.6489993098688751,
+    "macro_auroc": 0.8531277421021362,
+    "macro_sensitivity": 0.5445679399796338,
+    "macro_specificity": 0.8816236041423471,
+    "exact_match_accuracy": 0.5134575569358178,
+    "hamming_loss": 0.16356107660455488,
+    "per_label": {
+      "NORM": {
+        "f1": 0.8072727272727273,
+        "precision": 0.7474747474747475,
+        "sensitivity": 0.8774703557312253,
+        "specificity": 0.6739130434782609,
+        "auroc": 0.8615741536346452,
+        "positive_support": 253,
+        "negative_support": 230,
+        "confusion_matrix": {
+          "tn": 155,
+          "fp": 75,
+          "fn": 31,
+          "tp": 222,
+          "matrix": [
+            [
+              155,
+              75
+            ],
+            [
+              31,
+              222
+            ]
+          ]
+        }
+      },
+      "MI": {
+        "f1": 0.4121212121212121,
+        "precision": 0.5,
+        "sensitivity": 0.35051546391752575,
+        "specificity": 0.9119170984455959,
+        "auroc": 0.802040489290102,
+        "positive_support": 97,
+        "negative_support": 386,
+        "confusion_matrix": {
+          "tn": 352,
+          "fp": 34,
+          "fn": 63,
+          "tp": 34,
+          "matrix": [
+            [
+              352,
+              34
+            ],
+            [
+              63,
+              34
+            ]
+          ]
+        }
+      },
+      "STTC": {
+        "f1": 0.5803108808290155,
+        "precision": 0.6588235294117647,
+        "sensitivity": 0.5185185185185185,
+        "specificity": 0.9226666666666666,
+        "auroc": 0.8743950617283951,
+        "positive_support": 108,
+        "negative_support": 375,
+        "confusion_matrix": {
+          "tn": 346,
+          "fp": 29,
+          "fn": 52,
+          "tp": 56,
+          "matrix": [
+            [
+              346,
+              29
+            ],
+            [
+              52,
+              56
+            ]
+          ]
+        }
+      },
+      "HYP": {
+        "f1": 0.5333333333333333,
+        "precision": 0.6153846153846154,
+        "sensitivity": 0.47058823529411764,
+        "specificity": 0.9652777777777778,
+        "auroc": 0.8897966594045026,
+        "positive_support": 51,
+        "negative_support": 432,
+        "confusion_matrix": {
+          "tn": 417,
+          "fp": 15,
+          "fn": 27,
+          "tp": 24,
+          "matrix": [
+            [
+              417,
+              15
+            ],
+            [
+              27,
+              24
+            ]
+          ]
+        }
+      },
+      "CD": {
+        "f1": 0.5605095541401274,
+        "precision": 0.6285714285714286,
+        "sensitivity": 0.5057471264367817,
+        "specificity": 0.9343434343434344,
+        "auroc": 0.8378323464530362,
+        "positive_support": 87,
+        "negative_support": 396,
+        "confusion_matrix": {
+          "tn": 370,
+          "fp": 26,
+          "fn": 43,
+          "tp": 44,
+          "matrix": [
+            [
+              370,
+              26
+            ],
+            [
+              43,
+              44
+            ]
+          ]
+        }
+      }
+    },
+    "confusion_matrices": {
+      "NORM": [
+        [
+          155,
+          75
+        ],
+        [
+          31,
+          222
+        ]
+      ],
+      "MI": [
+        [
+          352,
+          34
+        ],
+        [
+          63,
+          34
+        ]
+      ],
+      "STTC": [
+        [
+          346,
+          29
+        ],
+        [
+          52,
+          56
+        ]
+      ],
+      "HYP": [
+        [
+          417,
+          15
+        ],
+        [
+          27,
+          24
+        ]
+      ],
+      "CD": [
+        [
+          370,
+          26
+        ],
+        [
+          43,
+          44
+        ]
+      ]
+    }
+  },
+  "reliability_stratified": {
+    "high_reliability (>=0.70)": {
+      "num_samples": 60,
+      "class_names": [
+        "NORM",
+        "MI",
+        "STTC",
+        "HYP",
+        "CD"
+      ],
+      "macro_f1": 0.6196920341394027,
+      "micro_f1": 0.6408839779005525,
+      "macro_precision": 0.6264550264550264,
+      "macro_recall": 0.6362888198757763,
+      "weighted_f1": 0.6412301984999353,
+      "samples_f1": 0.6172222222222222,
+      "macro_auroc": 0.8560955196444325,
+      "macro_sensitivity": 0.6362888198757763,
+      "macro_specificity": 0.8347475340953601,
+      "exact_match_accuracy": 0.35,
+      "hamming_loss": 0.21666666666666667,
+      "per_label": {
+        "NORM": {
+          "f1": 0.7894736842105263,
+          "precision": 0.8333333333333334,
+          "sensitivity": 0.75,
+          "specificity": 0.925,
+          "auroc": 0.9662499999999999,
+          "positive_support": 20,
+          "negative_support": 40,
+          "confusion_matrix": {
+            "tn": 37,
+            "fp": 3,
+            "fn": 5,
+            "tp": 15,
+            "matrix": [
+              [
+                37,
+                3
+              ],
+              [
+                5,
+                15
+              ]
+            ]
+          }
+        },
+        "MI": {
+          "f1": 0.4864864864864865,
+          "precision": 0.42857142857142855,
+          "sensitivity": 0.5625,
+          "specificity": 0.7272727272727273,
+          "auroc": 0.7286931818181818,
+          "positive_support": 16,
+          "negative_support": 44,
+          "confusion_matrix": {
+            "tn": 32,
+            "fp": 12,
+            "fn": 7,
+            "tp": 9,
+            "matrix": [
+              [
+                32,
+                12
+              ],
+              [
+                7,
+                9
+              ]
+            ]
+          }
+        },
+        "STTC": {
+          "f1": 0.5625,
+          "precision": 0.5,
+          "sensitivity": 0.6428571428571429,
+          "specificity": 0.8043478260869565,
+          "auroc": 0.843167701863354,
+          "positive_support": 14,
+          "negative_support": 46,
+          "confusion_matrix": {
+            "tn": 37,
+            "fp": 9,
+            "fn": 5,
+            "tp": 9,
+            "matrix": [
+              [
+                37,
+                9
+              ],
+              [
+                5,
+                9
+              ]
+            ]
+          }
+        },
+        "HYP": {
+          "f1": 0.5,
+          "precision": 0.6666666666666666,
+          "sensitivity": 0.4,
+          "specificity": 0.9333333333333333,
+          "auroc": 0.8281481481481481,
+          "positive_support": 15,
+          "negative_support": 45,
+          "confusion_matrix": {
+            "tn": 42,
+            "fp": 3,
+            "fn": 9,
+            "tp": 6,
+            "matrix": [
+              [
+                42,
+                3
+              ],
+              [
+                9,
+                6
+              ]
+            ]
+          }
+        },
+        "CD": {
+          "f1": 0.76,
+          "precision": 0.7037037037037037,
+          "sensitivity": 0.8260869565217391,
+          "specificity": 0.7837837837837838,
+          "auroc": 0.9142185663924794,
+          "positive_support": 23,
+          "negative_support": 37,
+          "confusion_matrix": {
+            "tn": 29,
+            "fp": 8,
+            "fn": 4,
+            "tp": 19,
+            "matrix": [
+              [
+                29,
+                8
+              ],
+              [
+                4,
+                19
+              ]
+            ]
+          }
+        }
+      },
+      "confusion_matrices": {
+        "NORM": [
+          [
+            37,
+            3
+          ],
+          [
+            5,
+            15
+          ]
+        ],
+        "MI": [
+          [
+            32,
+            12
+          ],
+          [
+            7,
+            9
+          ]
+        ],
+        "STTC": [
+          [
+            37,
+            9
+          ],
+          [
+            5,
+            9
+          ]
+        ],
+        "HYP": [
+          [
+            42,
+            3
+          ],
+          [
+            9,
+            6
+          ]
+        ],
+        "CD": [
+          [
+            29,
+            8
+          ],
+          [
+            4,
+            19
+          ]
+        ]
+      }
+    },
+    "lower_reliability (<0.70)": {
+      "num_samples": 423,
+      "class_names": [
+        "NORM",
+        "MI",
+        "STTC",
+        "HYP",
+        "CD"
+      ],
+      "macro_f1": 0.5591627893515464,
+      "micro_f1": 0.6611909650924025,
+      "macro_precision": 0.6313476527277262,
+      "macro_recall": 0.5175357984952048,
+      "weighted_f1": 0.6387162638190514,
+      "samples_f1": 0.6535066981875494,
+      "macro_auroc": 0.8455732161208737,
+      "macro_sensitivity": 0.5175357984952048,
+      "macro_specificity": 0.8829575689877197,
+      "exact_match_accuracy": 0.5366430260047281,
+      "hamming_loss": 0.15602836879432624,
+      "per_label": {
+        "NORM": {
+          "f1": 0.80859375,
+          "precision": 0.7419354838709677,
+          "sensitivity": 0.8884120171673819,
+          "specificity": 0.6210526315789474,
+          "auroc": 0.8402304043370228,
+          "positive_support": 233,
+          "negative_support": 190,
+          "confusion_matrix": {
+            "tn": 118,
+            "fp": 72,
+            "fn": 26,
+            "tp": 207,
+            "matrix": [
+              [
+                118,
+                72
+              ],
+              [
+                26,
+                207
+              ]
+            ]
+          }
+        },
+        "MI": {
+          "f1": 0.390625,
+          "precision": 0.5319148936170213,
+          "sensitivity": 0.30864197530864196,
+          "specificity": 0.935672514619883,
+          "auroc": 0.8096166341780375,
+          "positive_support": 81,
+          "negative_support": 342,
+          "confusion_matrix": {
+            "tn": 320,
+            "fp": 22,
+            "fn": 56,
+            "tp": 25,
+            "matrix": [
+              [
+                320,
+                22
+              ],
+              [
+                56,
+                25
+              ]
+            ]
+          }
+        },
+        "STTC": {
+          "f1": 0.5838509316770186,
+          "precision": 0.7014925373134329,
+          "sensitivity": 0.5,
+          "specificity": 0.939209726443769,
+          "auroc": 0.8807152557718425,
+          "positive_support": 94,
+          "negative_support": 329,
+          "confusion_matrix": {
+            "tn": 309,
+            "fp": 20,
+            "fn": 47,
+            "tp": 47,
+            "matrix": [
+              [
+                309,
+                20
+              ],
+              [
+                47,
+                47
+              ]
+            ]
+          }
+        },
+        "HYP": {
+          "f1": 0.5454545454545454,
+          "precision": 0.6,
+          "sensitivity": 0.5,
+          "specificity": 0.9689922480620154,
+          "auroc": 0.8896784381280505,
+          "positive_support": 36,
+          "negative_support": 387,
+          "confusion_matrix": {
+            "tn": 375,
+            "fp": 12,
+            "fn": 18,
+            "tp": 18,
+            "matrix": [
+              [
+                375,
+                12
+              ],
+              [
+                18,
+                18
+              ]
+            ]
+          }
+        },
+        "CD": {
+          "f1": 0.4672897196261682,
+          "precision": 0.5813953488372093,
+          "sensitivity": 0.390625,
+          "specificity": 0.9498607242339833,
+          "auroc": 0.807625348189415,
+          "positive_support": 64,
+          "negative_support": 359,
+          "confusion_matrix": {
+            "tn": 341,
+            "fp": 18,
+            "fn": 39,
+            "tp": 25,
+            "matrix": [
+              [
+                341,
+                18
+              ],
+              [
+                39,
+                25
+              ]
+            ]
+          }
+        }
+      },
+      "confusion_matrices": {
+        "NORM": [
+          [
+            118,
+            72
+          ],
+          [
+            26,
+            207
+          ]
+        ],
+        "MI": [
+          [
+            320,
+            22
+          ],
+          [
+            56,
+            25
+          ]
+        ],
+        "STTC": [
+          [
+            309,
+            20
+          ],
+          [
+            47,
+            47
+          ]
+        ],
+        "HYP": [
+          [
+            375,
+            12
+          ],
+          [
+            18,
+            18
+          ]
+        ],
+        "CD": [
+          [
+            341,
+            18
+          ],
+          [
+            39,
+            25
+          ]
+        ]
+      }
+    }
+  },
+  "top_features": [
+    {
+      "feature": "lead_III_minimum_amplitude_mv",
+      "importance": 0.03099287487566471
+    },
+    {
+      "feature": "lead_AVF_minimum_amplitude_mv",
+      "importance": 0.026672720909118652
+    },
+    {
+      "feature": "lead_V6_total_spectral_power_mv2",
+      "importance": 0.020290255546569824
+    },
+    {
+      "feature": "lead_V6_standard_deviation_mv",
+      "importance": 0.017692871391773224
+    },
+    {
+      "feature": "lead_V1_rms_amplitude_mv",
+      "importance": 0.016255835071206093
+    },
+    {
+      "feature": "lead_V1_spectral_entropy_normalized",
+      "importance": 0.015772143378853798
+    },
+    {
+      "feature": "lead_III_rms_amplitude_mv",
+      "importance": 0.015245656482875347
+    },
+    {
+      "feature": "lead_V4_dominant_frequency_hz",
+      "importance": 0.013050848618149757
+    },
+    {
+      "feature": "lead_V1_total_spectral_power_mv2",
+      "importance": 0.013026046566665173
+    },
+    {
+      "feature": "qt_interval_suspicious_count",
+      "importance": 0.012903054244816303
+    },
+    {
+      "feature": "lead_AVL_total_spectral_power_mv2",
+      "importance": 0.012643152847886086
+    },
+    {
+      "feature": "lead_AVR_minimum_amplitude_mv",
+      "importance": 0.012630465440452099
+    },
+    {
+      "feature": "lead_AVL_standard_deviation_mv",
+      "importance": 0.01220091711729765
+    },
+    {
+      "feature": "lead_AVL_rms_amplitude_mv",
+      "importance": 0.012182999402284622
+    },
+    {
+      "feature": "lead_V3_dominant_frequency_hz",
+      "importance": 0.011261275969445705
+    },
+    {
+      "feature": "lead_V1_standard_deviation_mv",
+      "importance": 0.010583998635411263
+    },
+    {
+      "feature": "lead_II_rms_amplitude_mv",
+      "importance": 0.010225832462310791
+    },
+    {
+      "feature": "lead_V1_minimum_amplitude_mv",
+      "importance": 0.009978646412491798
+    },
+    {
+      "feature": "lead_V6_maximum_amplitude_mv",
+      "importance": 0.00972732063382864
+    },
+    {
+      "feature": "qt_interval_valid_count",
+      "importance": 0.009501778520643711
+    }
+  ]
+}
