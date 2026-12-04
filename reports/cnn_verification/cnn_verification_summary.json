@@ -1,0 +1,202 @@
+{
+  "scope": "Read-only verification; no retraining; no test-data tuning",
+  "dataset": {
+    "path": "D:\\miniproject\\ptb-xl-a-large-publicly-available-electrocardiography-dataset-1.0.3",
+    "metadata_records": 21799,
+    "records_with_at_least_one_target": 21388,
+    "excluded_records": 411,
+    "excluded_reason_counts": {
+      "non_diagnostic_or_unmapped_scp_codes": 411
+    },
+    "excluded_by_fold": {
+      "1": 36,
+      "2": 43,
+      "3": 42,
+      "4": 44,
+      "5": 39,
+      "6": 44,
+      "7": 42,
+      "8": 44,
+      "9": 37,
+      "10": 40
+    },
+    "excluded_code_frequency": [
+      [
+        "PACE",
+        284
+      ],
+      [
+        "AFIB",
+        63
+      ],
+      [
+        "AFLT",
+        49
+      ],
+      [
+        "ABQRS",
+        17
+      ],
+      [
+        "PSVT",
+        15
+      ],
+      [
+        "PVC",
+        15
+      ],
+      [
+        "SR",
+        14
+      ],
+      [
+        "BIGU",
+        11
+      ],
+      [
+        "STACH",
+        8
+      ],
+      [
+        "SVARR",
+        6
+      ],
+      [
+        "SVTAC",
+        5
+      ],
+      [
+        "STD_",
+        5
+      ],
+      [
+        "LVOLT",
+        3
+      ],
+      [
+        "SBRAD",
+        2
+      ],
+      [
+        "VCLVH",
+        2
+      ],
+      [
+        "STE_",
+        1
+      ],
+      [
+        "PAC",
+        1
+      ],
+      [
+        "PRC(S)",
+        1
+      ]
+    ]
+  },
+  "official_folds": {
+    "train_folds": [
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8
+    ],
+    "validation_fold": 9,
+    "test_fold": 10,
+    "all_metadata_counts_by_fold": {
+      "1": 2175,
+      "2": 2181,
+      "3": 2192,
+      "4": 2174,
+      "5": 2174,
+      "6": 2173,
+      "7": 2176,
+      "8": 2173,
+      "9": 2183,
+      "10": 2198
+    },
+    "included_counts_by_fold": {
+      "1": 2139,
+      "2": 2138,
+      "3": 2150,
+      "4": 2130,
+      "5": 2135,
+      "6": 2129,
+      "7": 2134,
+      "8": 2129,
+      "9": 2146,
+      "10": 2158
+    },
+    "split_sizes": {
+      "train": 17084,
+      "val": 2146,
+      "test": 2158
+    },
+    "patient_counts": {
+      "train": 14823,
+      "val": 1917,
+      "test": 1877
+    },
+    "patient_overlap_counts": {
+      "train_val": 0,
+      "train_test": 0,
+      "val_test": 0
+    },
+    "metadata_patient_fold_conflicts": 0
+  },
+  "checkpoint_verification": {
+    "class_names_match": true,
+    "sampling_rate_match": true,
+    "num_samples_match": true,
+    "split_sizes_match": true,
+    "best_epoch_metadata_matches_report": true,
+    "architecture": {
+      "in_channels": 12,
+      "num_classes": 5,
+      "base_channels": 32,
+      "dropout": 0.3,
+      "use_reliability": false,
+      "reliability_dim": 1
+    },
+    "parameter_count": 350661
+  },
+  "report_csv_consistency": {
+    "report_test_macro_f1": 0.713005779387635,
+    "report_test_macro_auroc": 0.9134185898358732,
+    "csv_labels": [
+      "NORM",
+      "MI",
+      "STTC",
+      "HYP",
+      "CD"
+    ]
+  },
+  "validation_only_hyp_threshold_audit": {
+    "records": 2146,
+    "default_threshold": 0.5,
+    "default_f1": 0.4643799472295514,
+    "best_grid_threshold": {
+      "threshold": 0.68,
+      "f1": 0.4981412639405205,
+      "precision": 0.4962962962962963,
+      "sensitivity": 0.5,
+      "tp": 134,
+      "fp": 136,
+      "fn": 134
+    },
+    "warning": "Candidate threshold is validation-derived and must be fixed before any final test evaluation."
+  },
+  "overfitting_evidence": {
+    "train_loss_first": 0.7242197572235982,
+    "train_loss_last": 0.4652641835591743,
+    "best_val_macro_f1": 0.7223094795567337,
+    "best_val_macro_f1_epoch": 8,
+    "val_loss_at_best_f1": 0.5560418554006243,
+    "interpretation": "Training loss decreases throughout 10 epochs while validation macro-F1 peaks at epoch 8; this is compatible with mild overfitting, but train-vs-validation metric gaps cannot be quantified because train F1/AUROC were not saved."
+  }
+}

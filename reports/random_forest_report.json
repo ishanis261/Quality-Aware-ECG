@@ -1,0 +1,668 @@
+{
+  "model": "random_forest_multilabel",
+  "artifact_path": "saved_models\\random_forest.joblib",
+  "feature_count": 183,
+  "feature_names": [
+    "mean_rr_interval_ms",
+    "sdnn_ms",
+    "rmssd_ms",
+    "pnn50_percent",
+    "heart_rate_bpm",
+    "hrv_valid_rr_count",
+    "hrv_successive_difference_count",
+    "lead_I_mean_amplitude_mv",
+    "lead_I_standard_deviation_mv",
+    "lead_I_minimum_amplitude_mv",
+    "lead_I_maximum_amplitude_mv",
+    "lead_I_rms_amplitude_mv",
+    "lead_I_dominant_frequency_hz",
+    "lead_I_spectral_entropy_normalized",
+    "lead_I_total_spectral_power_mv2",
+    "lead_I_power_frequency_range_low_hz",
+    "lead_I_power_frequency_range_high_hz",
+    "lead_I_psd_frequency_resolution_hz",
+    "lead_I_psd_nperseg_samples",
+    "lead_II_mean_amplitude_mv",
+    "lead_II_standard_deviation_mv",
+    "lead_II_minimum_amplitude_mv",
+    "lead_II_maximum_amplitude_mv",
+    "lead_II_rms_amplitude_mv",
+    "lead_II_dominant_frequency_hz",
+    "lead_II_spectral_entropy_normalized",
+    "lead_II_total_spectral_power_mv2",
+    "lead_II_power_frequency_range_low_hz",
+    "lead_II_power_frequency_range_high_hz",
+    "lead_II_psd_frequency_resolution_hz",
+    "lead_II_psd_nperseg_samples",
+    "lead_III_mean_amplitude_mv",
+    "lead_III_standard_deviation_mv",
+    "lead_III_minimum_amplitude_mv",
+    "lead_III_maximum_amplitude_mv",
+    "lead_III_rms_amplitude_mv",
+    "lead_III_dominant_frequency_hz",
+    "lead_III_spectral_entropy_normalized",
+    "lead_III_total_spectral_power_mv2",
+    "lead_III_power_frequency_range_low_hz",
+    "lead_III_power_frequency_range_high_hz",
+    "lead_III_psd_frequency_resolution_hz",
+    "lead_III_psd_nperseg_samples",
+    "lead_AVR_mean_amplitude_mv",
+    "lead_AVR_standard_deviation_mv",
+    "lead_AVR_minimum_amplitude_mv",
+    "lead_AVR_maximum_amplitude_mv",
+    "lead_AVR_rms_amplitude_mv",
+    "lead_AVR_dominant_frequency_hz",
+    "lead_AVR_spectral_entropy_normalized",
+    "lead_AVR_total_spectral_power_mv2",
+    "lead_AVR_power_frequency_range_low_hz",
+    "lead_AVR_power_frequency_range_high_hz",
+    "lead_AVR_psd_frequency_resolution_hz",
+    "lead_AVR_psd_nperseg_samples",
+    "lead_AVL_mean_amplitude_mv",
+    "lead_AVL_standard_deviation_mv",
+    "lead_AVL_minimum_amplitude_mv",
+    "lead_AVL_maximum_amplitude_mv",
+    "lead_AVL_rms_amplitude_mv",
+    "lead_AVL_dominant_frequency_hz",
+    "lead_AVL_spectral_entropy_normalized",
+    "lead_AVL_total_spectral_power_mv2",
+    "lead_AVL_power_frequency_range_low_hz",
+    "lead_AVL_power_frequency_range_high_hz",
+    "lead_AVL_psd_frequency_resolution_hz",
+    "lead_AVL_psd_nperseg_samples",
+    "lead_AVF_mean_amplitude_mv",
+    "lead_AVF_standard_deviation_mv",
+    "lead_AVF_minimum_amplitude_mv",
+    "lead_AVF_maximum_amplitude_mv",
+    "lead_AVF_rms_amplitude_mv",
+    "lead_AVF_dominant_frequency_hz",
+    "lead_AVF_spectral_entropy_normalized",
+    "lead_AVF_total_spectral_power_mv2",
+    "lead_AVF_power_frequency_range_low_hz",
+    "lead_AVF_power_frequency_range_high_hz",
+    "lead_AVF_psd_frequency_resolution_hz",
+    "lead_AVF_psd_nperseg_samples",
+    "lead_V1_mean_amplitude_mv",
+    "lead_V1_standard_deviation_mv",
+    "lead_V1_minimum_amplitude_mv",
+    "lead_V1_maximum_amplitude_mv",
+    "lead_V1_rms_amplitude_mv",
+    "lead_V1_dominant_frequency_hz",
+    "lead_V1_spectral_entropy_normalized",
+    "lead_V1_total_spectral_power_mv2",
+    "lead_V1_power_frequency_range_low_hz",
+    "lead_V1_power_frequency_range_high_hz",
+    "lead_V1_psd_frequency_resolution_hz",
+    "lead_V1_psd_nperseg_samples",
+    "lead_V2_mean_amplitude_mv",
+    "lead_V2_standard_deviation_mv",
+    "lead_V2_minimum_amplitude_mv",
+    "lead_V2_maximum_amplitude_mv",
+    "lead_V2_rms_amplitude_mv",
+    "lead_V2_dominant_frequency_hz",
+    "lead_V2_spectral_entropy_normalized",
+    "lead_V2_total_spectral_power_mv2",
+    "lead_V2_power_frequency_range_low_hz",
+    "lead_V2_power_frequency_range_high_hz",
+    "lead_V2_psd_frequency_resolution_hz",
+    "lead_V2_psd_nperseg_samples",
+    "lead_V3_mean_amplitude_mv",
+    "lead_V3_standard_deviation_mv",
+    "lead_V3_minimum_amplitude_mv",
+    "lead_V3_maximum_amplitude_mv",
+    "lead_V3_rms_amplitude_mv",
+    "lead_V3_dominant_frequency_hz",
+    "lead_V3_spectral_entropy_normalized",
+    "lead_V3_total_spectral_power_mv2",
+    "lead_V3_power_frequency_range_low_hz",
+    "lead_V3_power_frequency_range_high_hz",
+    "lead_V3_psd_frequency_resolution_hz",
+    "lead_V3_psd_nperseg_samples",
+    "lead_V4_mean_amplitude_mv",
+    "lead_V4_standard_deviation_mv",
+    "lead_V4_minimum_amplitude_mv",
+    "lead_V4_maximum_amplitude_mv",
+    "lead_V4_rms_amplitude_mv",
+    "lead_V4_dominant_frequency_hz",
+    "lead_V4_spectral_entropy_normalized",
+    "lead_V4_total_spectral_power_mv2",
+    "lead_V4_power_frequency_range_low_hz",
+    "lead_V4_power_frequency_range_high_hz",
+    "lead_V4_psd_frequency_resolution_hz",
+    "lead_V4_psd_nperseg_samples",
+    "lead_V5_mean_amplitude_mv",
+    "lead_V5_standard_deviation_mv",
+    "lead_V5_minimum_amplitude_mv",
+    "lead_V5_maximum_amplitude_mv",
+    "lead_V5_rms_amplitude_mv",
+    "lead_V5_dominant_frequency_hz",
+    "lead_V5_spectral_entropy_normalized",
+    "lead_V5_total_spectral_power_mv2",
+    "lead_V5_power_frequency_range_low_hz",
+    "lead_V5_power_frequency_range_high_hz",
+    "lead_V5_psd_frequency_resolution_hz",
+    "lead_V5_psd_nperseg_samples",
+    "lead_V6_mean_amplitude_mv",
+    "lead_V6_standard_deviation_mv",
+    "lead_V6_minimum_amplitude_mv",
+    "lead_V6_maximum_amplitude_mv",
+    "lead_V6_rms_amplitude_mv",
+    "lead_V6_dominant_frequency_hz",
+    "lead_V6_spectral_entropy_normalized",
+    "lead_V6_total_spectral_power_mv2",
+    "lead_V6_power_frequency_range_low_hz",
+    "lead_V6_power_frequency_range_high_hz",
+    "lead_V6_psd_frequency_resolution_hz",
+    "lead_V6_psd_nperseg_samples",
+    "rr_interval_valid_count",
+    "rr_interval_suspicious_count",
+    "rr_interval_unavailable_count",
+    "rr_interval_measured_count",
+    "rr_interval_valid_mean_ms",
+    "rr_interval_valid_median_ms",
+    "rr_interval_valid_minimum_ms",
+    "rr_interval_valid_maximum_ms",
+    "pr_interval_valid_count",
+    "pr_interval_suspicious_count",
+    "pr_interval_unavailable_count",
+    "pr_interval_measured_count",
+    "pr_interval_valid_mean_ms",
+    "pr_interval_valid_median_ms",
+    "pr_interval_valid_minimum_ms",
+    "pr_interval_valid_maximum_ms",
+    "qrs_interval_valid_count",
+    "qrs_interval_suspicious_count",
+    "qrs_interval_unavailable_count",
+    "qrs_interval_measured_count",
+    "qrs_interval_valid_mean_ms",
+    "qrs_interval_valid_median_ms",
+    "qrs_interval_valid_minimum_ms",
+    "qrs_interval_valid_maximum_ms",
+    "qt_interval_valid_count",
+    "qt_interval_suspicious_count",
+    "qt_interval_unavailable_count",
+    "qt_interval_measured_count",
+    "qt_interval_valid_mean_ms",
+    "qt_interval_valid_median_ms",
+    "qt_interval_valid_minimum_ms",
+    "qt_interval_valid_maximum_ms"
+  ],
+  "split_sizes": {
+    "train": 17084,
+    "val": 2146,
+    "test": 2158
+  },
+  "selected_params": {
+    "n_estimators": 300,
+    "max_depth": 18,
+    "min_samples_split": 4,
+    "min_samples_leaf": 2
+  },
+  "validation_tuning": [
+    {
+      "params": {
+        "n_estimators": 300,
+        "max_depth": 18,
+        "min_samples_split": 4,
+        "min_samples_leaf": 2
+      },
+      "validation_macro_f1": 0.6687340554585468,
+      "thresholds": [
+        0.4600000000000001,
+        0.3600000000000001,
+        0.3400000000000001,
+        0.28,
+        0.32000000000000006
+      ],
+      "threshold_tuning": {
+        "grid": [
+          0.1,
+          0.12000000000000001,
+          0.14,
+          0.16000000000000003,
+          0.18000000000000002,
+          0.2,
+          0.22000000000000003,
+          0.24000000000000002,
+          0.26,
+          0.28,
+          0.30000000000000004,
+          0.32000000000000006,
+          0.3400000000000001,
+          0.3600000000000001,
+          0.38,
+          0.4,
+          0.42000000000000004,
+          0.44000000000000006,
+          0.4600000000000001,
+          0.4800000000000001,
+          0.5000000000000001,
+          0.5200000000000001,
+          0.54,
+          0.56,
+          0.5800000000000001,
+          0.6000000000000001,
+          0.6200000000000001,
+          0.6400000000000001,
+          0.66,
+          0.68,
+          0.7000000000000001,
+          0.7200000000000001,
+          0.7400000000000001,
+          0.7600000000000001,
+          0.7800000000000001,
+          0.8000000000000002,
+          0.8200000000000002,
+          0.8400000000000001,
+          0.8600000000000001,
+          0.8800000000000001,
+          0.9000000000000001
+        ],
+        "per_class": [
+          {
+            "class": "NORM",
+            "threshold": 0.4600000000000001,
+            "validation_f1": 0.809640924741761
+          },
+          {
+            "class": "MI",
+            "threshold": 0.3600000000000001,
+            "validation_f1": 0.6351242983159583
+          },
+          {
+            "class": "STTC",
+            "threshold": 0.3400000000000001,
+            "validation_f1": 0.6368805848903331
+          },
+          {
+            "class": "HYP",
+            "threshold": 0.28,
+            "validation_f1": 0.5788561525129983
+          },
+          {
+            "class": "CD",
+            "threshold": 0.32000000000000006,
+            "validation_f1": 0.6831683168316832
+          }
+        ]
+      }
+    },
+    {
+      "params": {
+        "n_estimators": 400,
+        "max_depth": 14,
+        "min_samples_split": 4,
+        "min_samples_leaf": 2
+      },
+      "validation_macro_f1": 0.6639687711851754,
+      "thresholds": [
+        0.4800000000000001,
+        0.3600000000000001,
+        0.3600000000000001,
+        0.32000000000000006,
+        0.3400000000000001
+      ],
+      "threshold_tuning": {
+        "grid": [
+          0.1,
+          0.12000000000000001,
+          0.14,
+          0.16000000000000003,
+          0.18000000000000002,
+          0.2,
+          0.22000000000000003,
+          0.24000000000000002,
+          0.26,
+          0.28,
+          0.30000000000000004,
+          0.32000000000000006,
+          0.3400000000000001,
+          0.3600000000000001,
+          0.38,
+          0.4,
+          0.42000000000000004,
+          0.44000000000000006,
+          0.4600000000000001,
+          0.4800000000000001,
+          0.5000000000000001,
+          0.5200000000000001,
+          0.54,
+          0.56,
+          0.5800000000000001,
+          0.6000000000000001,
+          0.6200000000000001,
+          0.6400000000000001,
+          0.66,
+          0.68,
+          0.7000000000000001,
+          0.7200000000000001,
+          0.7400000000000001,
+          0.7600000000000001,
+          0.7800000000000001,
+          0.8000000000000002,
+          0.8200000000000002,
+          0.8400000000000001,
+          0.8600000000000001,
+          0.8800000000000001,
+          0.9000000000000001
+        ],
+        "per_class": [
+          {
+            "class": "NORM",
+            "threshold": 0.4800000000000001,
+            "validation_f1": 0.8039506172839506
+          },
+          {
+            "class": "MI",
+            "threshold": 0.3600000000000001,
+            "validation_f1": 0.6287822878228783
+          },
+          {
+            "class": "STTC",
+            "threshold": 0.3600000000000001,
+            "validation_f1": 0.6414219474497682
+          },
+          {
+            "class": "HYP",
+            "threshold": 0.32000000000000006,
+            "validation_f1": 0.5645438898450946
+          },
+          {
+            "class": "CD",
+            "threshold": 0.3400000000000001,
+            "validation_f1": 0.6811451135241856
+          }
+        ]
+      }
+    }
+  ],
+  "selected_thresholds": {
+    "NORM": 0.4600000000000001,
+    "MI": 0.3600000000000001,
+    "STTC": 0.3400000000000001,
+    "HYP": 0.28,
+    "CD": 0.32000000000000006
+  },
+  "test_metrics": {
+    "num_samples": 2158,
+    "class_names": [
+      "NORM",
+      "MI",
+      "STTC",
+      "HYP",
+      "CD"
+    ],
+    "macro_f1": 0.6458392835179543,
+    "micro_f1": 0.6746552856204859,
+    "macro_precision": 0.5968008586093849,
+    "macro_recall": 0.7061473934681981,
+    "weighted_f1": 0.6757447659810463,
+    "samples_f1": 0.6776998102299306,
+    "macro_auroc": 0.8611219201507287,
+    "macro_sensitivity": 0.7061473934681981,
+    "macro_specificity": 0.8371673419637066,
+    "exact_match_accuracy": 0.4592215013901761,
+    "hamming_loss": 0.18368860055607045,
+    "per_label": {
+      "NORM": {
+        "f1": 0.7893462469733656,
+        "precision": 0.7395644283121597,
+        "sensitivity": 0.8463136033229491,
+        "specificity": 0.7598326359832636,
+        "auroc": 0.8878330878487294,
+        "positive_support": 963,
+        "negative_support": 1195,
+        "confusion_matrix": {
+          "tn": 908,
+          "fp": 287,
+          "fn": 148,
+          "tp": 815,
+          "matrix": [
+            [
+              908,
+              287
+            ],
+            [
+              148,
+              815
+            ]
+          ]
+        }
+      },
+      "MI": {
+        "f1": 0.6151394422310758,
+        "precision": 0.5475177304964539,
+        "sensitivity": 0.7018181818181818,
+        "specificity": 0.8016169154228856,
+        "auroc": 0.8302114427860696,
+        "positive_support": 550,
+        "negative_support": 1608,
+        "confusion_matrix": {
+          "tn": 1289,
+          "fp": 319,
+          "fn": 164,
+          "tp": 386,
+          "matrix": [
+            [
+              1289,
+              319
+            ],
+            [
+              164,
+              386
+            ]
+          ]
+        }
+      },
+      "STTC": {
+        "f1": 0.6334459459459459,
+        "precision": 0.5656108597285068,
+        "sensitivity": 0.7197696737044146,
+        "specificity": 0.8240684178375076,
+        "auroc": 0.8635524231512867,
+        "positive_support": 521,
+        "negative_support": 1637,
+        "confusion_matrix": {
+          "tn": 1349,
+          "fp": 288,
+          "fn": 146,
+          "tp": 375,
+          "matrix": [
+            [
+              1349,
+              288
+            ],
+            [
+              146,
+              375
+            ]
+          ]
+        }
+      },
+      "HYP": {
+        "f1": 0.5670103092783505,
+        "precision": 0.515625,
+        "sensitivity": 0.6297709923664122,
+        "specificity": 0.9182489451476793,
+        "auroc": 0.8712798338003671,
+        "positive_support": 262,
+        "negative_support": 1896,
+        "confusion_matrix": {
+          "tn": 1741,
+          "fp": 155,
+          "fn": 97,
+          "tp": 165,
+          "matrix": [
+            [
+              1741,
+              155
+            ],
+            [
+              97,
+              165
+            ]
+          ]
+        }
+      },
+      "CD": {
+        "f1": 0.6242544731610338,
+        "precision": 0.615686274509804,
+        "sensitivity": 0.6330645161290323,
+        "specificity": 0.8820697954271961,
+        "auroc": 0.8527328131671907,
+        "positive_support": 496,
+        "negative_support": 1662,
+        "confusion_matrix": {
+          "tn": 1466,
+          "fp": 196,
+          "fn": 182,
+          "tp": 314,
+          "matrix": [
+            [
+              1466,
+              196
+            ],
+            [
+              182,
+              314
+            ]
+          ]
+        }
+      }
+    },
+    "confusion_matrices": {
+      "NORM": [
+        [
+          908,
+          287
+        ],
+        [
+          148,
+          815
+        ]
+      ],
+      "MI": [
+        [
+          1289,
+          319
+        ],
+        [
+          164,
+          386
+        ]
+      ],
+      "STTC": [
+        [
+          1349,
+          288
+        ],
+        [
+          146,
+          375
+        ]
+      ],
+      "HYP": [
+        [
+          1741,
+          155
+        ],
+        [
+          97,
+          165
+        ]
+      ],
+      "CD": [
+        [
+          1466,
+          196
+        ],
+        [
+          182,
+          314
+        ]
+      ]
+    }
+  },
+  "top_features": [
+    {
+      "feature": "lead_V1_spectral_entropy_normalized",
+      "importance": 0.018261456623391677
+    },
+    {
+      "feature": "lead_V4_dominant_frequency_hz",
+      "importance": 0.016238224998703112
+    },
+    {
+      "feature": "lead_III_minimum_amplitude_mv",
+      "importance": 0.016230153403468443
+    },
+    {
+      "feature": "lead_V1_total_spectral_power_mv2",
+      "importance": 0.01564363873258621
+    },
+    {
+      "feature": "lead_AVR_minimum_amplitude_mv",
+      "importance": 0.01555465127813908
+    },
+    {
+      "feature": "lead_AVF_minimum_amplitude_mv",
+      "importance": 0.014943582187873056
+    },
+    {
+      "feature": "lead_V1_standard_deviation_mv",
+      "importance": 0.013800455285004782
+    },
+    {
+      "feature": "lead_AVL_total_spectral_power_mv2",
+      "importance": 0.013759538117520629
+    },
+    {
+      "feature": "lead_V1_rms_amplitude_mv",
+      "importance": 0.013630203735631025
+    },
+    {
+      "feature": "lead_III_standard_deviation_mv",
+      "importance": 0.013321994694479774
+    },
+    {
+      "feature": "lead_II_maximum_amplitude_mv",
+      "importance": 0.013290839692384815
+    },
+    {
+      "feature": "lead_V6_total_spectral_power_mv2",
+      "importance": 0.013285301273842653
+    },
+    {
+      "feature": "lead_V5_maximum_amplitude_mv",
+      "importance": 0.012905889872998098
+    },
+    {
+      "feature": "lead_V5_total_spectral_power_mv2",
+      "importance": 0.0127958951237966
+    },
+    {
+      "feature": "lead_III_total_spectral_power_mv2",
+      "importance": 0.012633162942965792
+    },
+    {
+      "feature": "lead_AVL_rms_amplitude_mv",
+      "importance": 0.01245022480029674
+    },
+    {
+      "feature": "lead_V1_minimum_amplitude_mv",
+      "importance": 0.01222428661916246
+    },
+    {
+      "feature": "lead_V6_standard_deviation_mv",
+      "importance": 0.012221004924576152
+    },
+    {
+      "feature": "lead_AVL_standard_deviation_mv",
+      "importance": 0.012148931768119877
+    },
+    {
+      "feature": "lead_V3_dominant_frequency_hz",
+      "importance": 0.01206031474184111
+    }
+  ]
+}

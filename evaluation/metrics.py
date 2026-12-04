@@ -18,6 +18,7 @@ from sklearn.metrics import (
     f1_score,
     hamming_loss,
     precision_score,
+    recall_score,
     roc_auc_score,
 )
 
@@ -106,6 +107,8 @@ def compute_multilabel_metrics(
         "class_names": list(class_names),
         "macro_f1": float(f1_score(y_t, y_p, average="macro", zero_division=0)),
         "micro_f1": float(f1_score(y_t, y_p, average="micro", zero_division=0)),
+        "macro_precision": float(precision_score(y_t, y_p, average="macro", zero_division=0)),
+        "macro_recall": float(recall_score(y_t, y_p, average="macro", zero_division=0)),
         "weighted_f1": float(f1_score(y_t, y_p, average="weighted", zero_division=0)),
         "samples_f1": float(f1_score(y_t, y_p, average="samples", zero_division=0)),
         "macro_auroc": float(np.mean(aurocs)) if aurocs else None,
