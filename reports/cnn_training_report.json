@@ -1,0 +1,287 @@
+{
+  "model": "1d_cnn_multilabel",
+  "artifact_path": "D:\\miniproject\\Quality-Aware-ECG\\saved_models\\cnn_model.pt",
+  "device": "cpu",
+  "sampling_rate_hz": 500.0,
+  "signal_shape": [
+    12,
+    5000
+  ],
+  "split_sizes": {
+    "train": 17084,
+    "val": 2146,
+    "test": 2158
+  },
+  "best_val_macro_f1": 0.7223094795567337,
+  "test_loss": 0.5653283723092278,
+  "test_metrics": {
+    "num_samples": 2158,
+    "class_names": [
+      "NORM",
+      "MI",
+      "STTC",
+      "HYP",
+      "CD"
+    ],
+    "macro_f1": 0.713005779387635,
+    "micro_f1": 0.7524146812620734,
+    "weighted_f1": 0.7622878545247912,
+    "samples_f1": 0.7639392735778278,
+    "macro_auroc": 0.9134185898358732,
+    "macro_sensitivity": 0.7972777570646418,
+    "macro_specificity": 0.8617289851796361,
+    "exact_match_accuracy": 0.5287303058387396,
+    "hamming_loss": 0.14253938832252086,
+    "per_label": {
+      "NORM": {
+        "f1": 0.8553990610328639,
+        "precision": 0.7806341045415596,
+        "sensitivity": 0.9460020768431984,
+        "specificity": 0.7857740585774059,
+        "auroc": 0.9432274490891002,
+        "positive_support": 963,
+        "negative_support": 1195,
+        "confusion_matrix": {
+          "tn": 939,
+          "fp": 256,
+          "fn": 52,
+          "tp": 911,
+          "matrix": [
+            [
+              939,
+              256
+            ],
+            [
+              52,
+              911
+            ]
+          ]
+        }
+      },
+      "MI": {
+        "f1": 0.7602131438721137,
+        "precision": 0.7430555555555556,
+        "sensitivity": 0.7781818181818182,
+        "specificity": 0.9079601990049752,
+        "auroc": 0.9287912709181366,
+        "positive_support": 550,
+        "negative_support": 1608,
+        "confusion_matrix": {
+          "tn": 1460,
+          "fp": 148,
+          "fn": 122,
+          "tp": 428,
+          "matrix": [
+            [
+              1460,
+              148
+            ],
+            [
+              122,
+              428
+            ]
+          ]
+        }
+      },
+      "STTC": {
+        "f1": 0.7610619469026548,
+        "precision": 0.7060755336617406,
+        "sensitivity": 0.8253358925143954,
+        "specificity": 0.8906536346976176,
+        "auroc": 0.9356214319298093,
+        "positive_support": 521,
+        "negative_support": 1637,
+        "confusion_matrix": {
+          "tn": 1458,
+          "fp": 179,
+          "fn": 91,
+          "tp": 430,
+          "matrix": [
+            [
+              1458,
+              179
+            ],
+            [
+              91,
+              430
+            ]
+          ]
+        }
+      },
+      "HYP": {
+        "f1": 0.4251968503937008,
+        "precision": 0.324,
+        "sensitivity": 0.6183206106870229,
+        "specificity": 0.8217299578059072,
+        "auroc": 0.8284475955808934,
+        "positive_support": 262,
+        "negative_support": 1896,
+        "confusion_matrix": {
+          "tn": 1558,
+          "fp": 338,
+          "fn": 100,
+          "tp": 162,
+          "matrix": [
+            [
+              1558,
+              338
+            ],
+            [
+              100,
+              162
+            ]
+          ]
+        }
+      },
+      "CD": {
+        "f1": 0.7631578947368421,
+        "precision": 0.7147887323943662,
+        "sensitivity": 0.8185483870967742,
+        "specificity": 0.9025270758122743,
+        "auroc": 0.9310052016614262,
+        "positive_support": 496,
+        "negative_support": 1662,
+        "confusion_matrix": {
+          "tn": 1500,
+          "fp": 162,
+          "fn": 90,
+          "tp": 406,
+          "matrix": [
+            [
+              1500,
+              162
+            ],
+            [
+              90,
+              406
+            ]
+          ]
+        }
+      }
+    },
+    "confusion_matrices": {
+      "NORM": [
+        [
+          939,
+          256
+        ],
+        [
+          52,
+          911
+        ]
+      ],
+      "MI": [
+        [
+          1460,
+          148
+        ],
+        [
+          122,
+          428
+        ]
+      ],
+      "STTC": [
+        [
+          1458,
+          179
+        ],
+        [
+          91,
+          430
+        ]
+      ],
+      "HYP": [
+        [
+          1558,
+          338
+        ],
+        [
+          100,
+          162
+        ]
+      ],
+      "CD": [
+        [
+          1500,
+          162
+        ],
+        [
+          90,
+          406
+        ]
+      ]
+    }
+  },
+  "history": [
+    {
+      "epoch": 1,
+      "train_loss": 0.7242197572235982,
+      "val_loss": 0.6383706260427402,
+      "val_macro_f1": 0.6593804853252643,
+      "val_macro_auroc": 0.8821620938424843
+    },
+    {
+      "epoch": 2,
+      "train_loss": 0.6253938328965825,
+      "val_loss": 0.6594167897600997,
+      "val_macro_f1": 0.6633150911480714,
+      "val_macro_auroc": 0.8915953763226749
+    },
+    {
+      "epoch": 3,
+      "train_loss": 0.5979675757497012,
+      "val_loss": 0.5911205409290851,
+      "val_macro_f1": 0.6758143934119929,
+      "val_macro_auroc": 0.9038976785694421
+    },
+    {
+      "epoch": 4,
+      "train_loss": 0.5697450207285121,
+      "val_loss": 0.5718463605577048,
+      "val_macro_f1": 0.6924618779020493,
+      "val_macro_auroc": 0.9057127851021344
+    },
+    {
+      "epoch": 5,
+      "train_loss": 0.5551761668171098,
+      "val_loss": 0.5690844527160174,
+      "val_macro_f1": 0.716368226716601,
+      "val_macro_auroc": 0.9117638310398277
+    },
+    {
+      "epoch": 6,
+      "train_loss": 0.5346594739925998,
+      "val_loss": 0.5842409451914828,
+      "val_macro_f1": 0.7068068146055864,
+      "val_macro_auroc": 0.9102947330177041
+    },
+    {
+      "epoch": 7,
+      "train_loss": 0.5134878657484356,
+      "val_loss": 0.5409280413385039,
+      "val_macro_f1": 0.700412386346064,
+      "val_macro_auroc": 0.9161070462750974
+    },
+    {
+      "epoch": 8,
+      "train_loss": 0.4935788114981918,
+      "val_loss": 0.5560418554006243,
+      "val_macro_f1": 0.7223094795567337,
+      "val_macro_auroc": 0.9162783291911427
+    },
+    {
+      "epoch": 9,
+      "train_loss": 0.4790806165276855,
+      "val_loss": 0.5403423486164626,
+      "val_macro_f1": 0.7125003575798804,
+      "val_macro_auroc": 0.9173182790986768
+    },
+    {
+      "epoch": 10,
+      "train_loss": 0.4652641835591743,
+      "val_loss": 0.5412417788523747,
+      "val_macro_f1": 0.7096083358920598,
+      "val_macro_auroc": 0.9170292876130318
+    }
+  ]
+}
