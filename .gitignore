@@ -56,3 +56,5 @@ venv/
 venv/
 __pycache__/
 >>>>>>> origin/main
+
+saved_models/random_forest.joblib
