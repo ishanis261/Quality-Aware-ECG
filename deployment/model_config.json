@@ -17,6 +17,14 @@
       "input_kind": "tabular_features",
       "threshold_source": "selected_thresholds in report"
     },
+    "reliability_guided_xgboost": {
+      "artifact": "../saved_models/reliability_guided_xgboost.joblib",
+      "report": "../reports/reliability_guided_report.json",
+      "input_kind": "tabular_features_plus_reliability_score",
+      "reliability_column": "reliability_score",
+      "thresholds": [0.5, 0.5, 0.5, 0.5, 0.5],
+      "threshold_source": "training/train_reliability.py default threshold=0.5"
+    },
     "reliability_guided_xgboost_full": {
       "artifact": "../saved_models/reliability_guided_xgboost_full.joblib",
       "report": "../reports/reliability_guided_full_report.json",

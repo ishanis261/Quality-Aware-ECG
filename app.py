@@ -1,24 +1,32 @@
-"""Stage 3 Streamlit Dashboard Entry Point.
+"""Streamlit dashboard for the quality-aware ECG research pipeline.
 
 Project: Quality-Aware 12-Lead ECG Feature Extraction and
 Reliability-Guided Cardiac Abnormality Detection Using Deep Learning.
 
-Role: Member 3 — Web Application, Dashboard, and Integration.
-
-Stage 3 adds an interactive 12-lead ECG waveform viewer using Plotly and a
-clearly labeled synthetic 500 Hz, 10-second demonstration signal, while
-preserving the existing dashboard design, sidebar navigation, and placeholders.
+Runs the same waveform-derived feature and signal-quality pipeline used during
+training, then passes the validated feature row and measured reliability score
+to the available saved model artifacts.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
+import hashlib
+import json
+from pathlib import Path
 from typing import Any
 import numpy as np
+import pandas as pd
 import plotly.graph_objects as go
 from plotly.subplots import make_subplots
 import streamlit as st
 
+from deployment.inference_pipeline import (
+    ECGAnalysis,
+    analyze_ecg_signal,
+    load_uploaded_ecg,
+)
+from deployment.predict import ECGModelBundle
 from utils.ecg_demo_data import (
     ALL_12_LEADS,
     ClinicalFeaturesContract,
@@ -2105,35 +2113,370 @@ def render_model_results_page(page: PageConfig) -> None:
 # ---------------------------------------------------------------------------
 # 5. Application Entry Point
 # ---------------------------------------------------------------------------
-def main() -> None:
-    """Initialize state, render shared chrome, and route to the active page."""
-    _init_session_state()
-    apply_subtle_card_shadows()
+@st.cache_resource
+def get_model_bundle_cached() -> ECGModelBundle:
+    """Load and validate available trained artifacts once per Streamlit process."""
+    return ECGModelBundle()
 
-    record_options, diagnostics = get_available_records_cached()
-    selected_page_name, selected_option = render_sidebar(record_options, diagnostics)
-    bundle = get_pipeline_bundle_cached(
-        option_id=selected_option.option_id,
-        label=selected_option.label,
-        source_type=selected_option.source_type,
-        record_path=selected_option.record_path,
-        dataset_dir=selected_option.dataset_dir,
+
+def _available_local_ecgs() -> list[Path]:
+    processed = Path(__file__).resolve().parent / "data" / "processed"
+    return sorted(processed.rglob("*_preprocessed.npz")) if processed.is_dir() else []
+
+
+def _valid_interval_values(
+    intervals: pd.DataFrame,
+    value_column: str,
+    status_column: str,
+) -> np.ndarray:
+    values = pd.to_numeric(intervals[value_column], errors="coerce")
+    valid = intervals[status_column].astype(str).str.lower().isin({"valid", "available"})
+    return values.loc[valid & np.isfinite(values)].to_numpy(dtype=float)
+
+
+def _summary_features(analysis: ECGAnalysis) -> dict[str, float | int | None]:
+    intervals = analysis.intervals
+    valid_rr = _valid_interval_values(intervals, "rr_interval_ms", "rr_status")
+    valid_pr = _valid_interval_values(intervals, "pr_interval_ms", "pr_status")
+    valid_qrs = _valid_interval_values(intervals, "qrs_duration_ms", "qrs_status")
+    valid_qt = _valid_interval_values(intervals, "qt_interval_ms", "qt_status")
+    valid_qtc = []
+    for _, row in intervals.iterrows():
+        try:
+            qt_ms = float(row["qt_interval_ms"])
+            rr_ms = float(row["rr_interval_ms"])
+        except (TypeError, ValueError):
+            continue
+        if (
+            str(row["qt_status"]).lower() in {"valid", "available"}
+            and str(row["rr_status"]).lower() in {"valid", "available"}
+            and np.isfinite(qt_ms)
+            and np.isfinite(rr_ms)
+            and rr_ms > 0
+        ):
+            valid_qtc.append(qt_ms / np.sqrt(rr_ms / 1000.0))
+
+    def mean_or_none(values: np.ndarray | list[float]) -> float | None:
+        return float(np.mean(values)) if len(values) else None
+
+    return {
+        "heart_rate_bpm": (
+            60000.0 / float(np.mean(valid_rr)) if len(valid_rr) else None
+        ),
+        "pr_interval_ms": mean_or_none(valid_pr),
+        "qrs_duration_ms": mean_or_none(valid_qrs),
+        "qt_interval_ms": mean_or_none(valid_qt),
+        "qtc_bazett_ms": mean_or_none(valid_qtc),
+        "valid_rr_count": int(len(valid_rr)),
+        "detected_r_peaks": int(
+            pd.to_numeric(intervals["r_peak_sample"], errors="coerce").notna().sum()
+        ) if "r_peak_sample" in intervals.columns else 0,
+    }
+
+
+def _render_integrated_app() -> None:
+    """Render the upload-first application using the real inference pipeline."""
+    st.title("Quality-Aware 12-Lead ECG Analysis")
+    st.caption(
+        "Research prototype for waveform-derived features, signal quality, and "
+        "reliability-guided cardiac abnormality detection."
+    )
+    st.warning(
+        "Research use only — not for diagnosis or treatment. The classifiers were "
+        "evaluated on PTB-XL and have not been externally validated.",
+        icon=":material/science:",
     )
 
-    render_app_header()
-    st.space("small")
+    local_paths = _available_local_ecgs()
+    with st.sidebar:
+        st.subheader("ECG input")
+        source_mode = st.radio(
+            "Choose input source",
+            ["Upload ECG", "Local processed record"],
+            index=0,
+            disabled=not local_paths,
+        )
+        upload = None
+        selected_path: Path | None = None
+        csv_fs = 500.0
+        if source_mode == "Upload ECG":
+            upload = st.file_uploader(
+                "NPZ or CSV, standard 12 leads",
+                type=["npz", "csv"],
+                help=(
+                    "Requires 5000 samples at 500 Hz. CSV columns must be the "
+                    "standard 12 leads and contain physical values in mV."
+                ),
+            )
+            if upload is not None and Path(upload.name).suffix.lower() == ".csv":
+                csv_fs = st.number_input(
+                    "CSV sampling rate (Hz)",
+                    min_value=1.0,
+                    value=500.0,
+                    step=1.0,
+                )
+        elif local_paths:
+            selected_path = st.selectbox(
+                "Available processed ECG",
+                local_paths,
+                format_func=lambda path: str(path.relative_to(Path(__file__).resolve().parent)),
+            )
+        st.caption("Accepted model input: 10 s · 500 Hz · 12 standard leads · mV.")
+        st.caption("The dashboard never downloads PTB-XL.")
 
-    active_page = PAGE_LOOKUP[selected_page_name]
-    if active_page.name == "Overview":
-        render_overview_page(bundle, diagnostics)
-    elif active_page.name == "ECG Viewer":
-        render_ecg_viewer_page(active_page, bundle)
-    elif active_page.name == "Feature Analysis":
-        render_feature_analysis_page(active_page, bundle)
-    elif active_page.name == "Reliability Analysis":
-        render_reliability_analysis_page(active_page, bundle)
+    source_bytes: bytes | None = None
+    source_name = ""
+    if upload is not None:
+        source_bytes = upload.getvalue()
+        source_name = upload.name
+    elif selected_path is not None:
+        source_bytes = selected_path.read_bytes()
+        source_name = selected_path.name
+
+    source_key = (
+        hashlib.sha256(source_bytes).hexdigest() + f":{csv_fs}"
+        if source_bytes is not None
+        else None
+    )
+    if st.session_state.get("analysis_source_key") != source_key:
+        st.session_state.pop("ecg_analysis", None)
+        st.session_state.pop("ecg_predictions", None)
+        st.session_state["analysis_source_key"] = source_key
+
+    if st.button(
+        "Analyze ECG",
+        type="primary",
+        width="stretch",
+        disabled=source_bytes is None,
+    ):
+        try:
+            signal, fs, leads = load_uploaded_ecg(
+                source_bytes or b"",
+                source_name,
+                sampling_rate_hz=csv_fs if source_name.lower().endswith(".csv") else None,
+            )
+            analysis = analyze_ecg_signal(
+                signal,
+                fs,
+                leads,
+                record_id=Path(source_name).stem,
+            )
+            models = get_model_bundle_cached()
+            predictions = models.predict_all(
+                analysis.model_features,
+                analysis.raw_signal,
+                analysis.sampling_rate,
+                reliability_score=analysis.reliability_score,
+            )
+        except (ImportError, FileNotFoundError, KeyError, OSError, RuntimeError, ValueError) as exc:
+            st.error(f"ECG analysis failed: {type(exc).__name__}: {exc}")
+        else:
+            st.session_state["ecg_analysis"] = analysis
+            st.session_state["ecg_predictions"] = predictions
+            st.session_state["analysis_record_name"] = source_name
+
+    page = st.sidebar.radio(
+        "Dashboard",
+        ["Overview", "ECG Viewer", "Features", "Signal Quality", "Model Results", "Evaluation"],
+    )
+    analysis = st.session_state.get("ecg_analysis")
+    predictions = st.session_state.get("ecg_predictions")
+    record_name = st.session_state.get("analysis_record_name", source_name)
+
+    if analysis is None or predictions is None:
+        st.info(
+            "Upload an ECG or choose a local processed record, then select **Analyze ECG**. "
+            "No synthetic features, quality scores, or predictions are shown."
+        )
+        return
+
+    st.caption(f"Analyzed input: `{record_name}`")
+    if page == "Overview":
+        metrics = _summary_features(analysis)
+        reliability_score = analysis.reliability_score
+        cols = st.columns(4)
+        for col, label, key, unit in zip(
+            cols,
+            ["Heart rate", "PR interval", "QRS duration", "QTc (Bazett)"],
+            ["heart_rate_bpm", "pr_interval_ms", "qrs_duration_ms", "qtc_bazett_ms"],
+            ["bpm", "ms", "ms", "ms"],
+        ):
+            value = metrics[key]
+            col.metric(label, "Unavailable" if value is None else f"{value:.1f} {unit}")
+        st.metric("Record reliability", f"{reliability_score:.2f} / 1.00")
+        st.write(
+            "Signal and feature metrics are computed from this waveform. Intervals "
+            "are shown only when the delineation pipeline validates them."
+        )
+        st.markdown("**Pipeline**: input → filtering → delineation/features → "
+                    "signal quality/reliability → model inference.")
+        st.caption(
+            "The feature and reliability-guided XGBoost use serialized trained feature "
+            "order and the measured record reliability score. The CNN receives filtered "
+            "raw ECG using its saved 500 Hz preprocessing contract."
+        )
+    elif page == "ECG Viewer":
+        st.subheader("12-lead ECG viewer")
+        signal_mode = st.radio("Signal", ["Raw", "Filtered"], horizontal=True)
+        selected_leads = st.multiselect(
+            "Leads", list(analysis.lead_names), default=["II", "V1", "V5"]
+        )
+        data = analysis.raw_signal if signal_mode == "Raw" else analysis.filtered_signal
+        if selected_leads:
+            rows = len(selected_leads)
+            fig = make_subplots(rows=rows, cols=1, shared_xaxes=True, vertical_spacing=0.02)
+            time = np.arange(data.shape[0]) / analysis.sampling_rate
+            for row, lead in enumerate(selected_leads, start=1):
+                col = analysis.lead_names.index(lead)
+                fig.add_trace(
+                    go.Scatter(x=time, y=data[:, col], mode="lines", name=lead),
+                    row=row,
+                    col=1,
+                )
+                fig.update_yaxes(title_text=f"{lead} (mV)", row=row, col=1)
+            fig.update_xaxes(title_text="Time (s)", row=rows, col=1)
+            fig.update_layout(height=max(260, 190 * rows), showlegend=False, margin=dict(t=25, b=35))
+            st.plotly_chart(fig, width="stretch")
+        else:
+            st.info("Select one or more leads to display.")
+    elif page == "Features":
+        st.subheader("Waveform-derived features")
+        metrics = _summary_features(analysis)
+        cols = st.columns(5)
+        for col, label, key, unit in zip(
+            cols,
+            ["Heart rate", "PR", "QRS", "QT", "QTc (Bazett)"],
+            ["heart_rate_bpm", "pr_interval_ms", "qrs_duration_ms", "qt_interval_ms", "qtc_bazett_ms"],
+            ["bpm", "ms", "ms", "ms", "ms"],
+        ):
+            value = metrics[key]
+            col.metric(label, "Unavailable" if value is None else f"{value:.1f} {unit}")
+        st.caption(f"Valid RR intervals: {metrics['valid_rr_count']}; detected R peaks: {metrics['detected_r_peaks']}.")
+        st.dataframe(analysis.intervals, hide_index=True, width="stretch")
+        st.markdown("**Lead-wise amplitude and spectral features**")
+        model_row = analysis.model_features.iloc[0]
+        lead_features = pd.DataFrame(
+            [
+                {
+                    "Lead": lead,
+                    "Mean amplitude (mV)": model_row[f"lead_{lead}_mean_amplitude_mv"],
+                    "Standard deviation (mV)": model_row[f"lead_{lead}_standard_deviation_mv"],
+                    "RMS amplitude (mV)": model_row[f"lead_{lead}_rms_amplitude_mv"],
+                    "Dominant frequency (Hz)": model_row[f"lead_{lead}_dominant_frequency_hz"],
+                    "Spectral entropy": model_row[f"lead_{lead}_spectral_entropy_normalized"],
+                    "Total spectral power (mV²)": model_row[f"lead_{lead}_total_spectral_power_mv2"],
+                }
+                for lead in analysis.lead_names
+            ]
+        )
+        st.dataframe(lead_features, hide_index=True, width="stretch")
+        st.markdown("**Exploratory time-domain HRV**")
+        st.dataframe(pd.DataFrame([analysis.hrv_features]), hide_index=True, width="stretch")
+        st.download_button(
+            "Download interval measurements",
+            analysis.intervals.to_csv(index=False).encode("utf-8"),
+            file_name="ecg_intervals.csv",
+            mime="text/csv",
+        )
+    elif page == "Signal Quality":
+        st.subheader("Signal quality and reliability")
+        st.metric("Overall reliability score", f"{analysis.reliability_score:.2f} / 1.00")
+        st.caption(
+            "Heuristic score: 0.30 × mean lead score + 0.70 × feature composite; "
+            "the feature composite weights per-lead features 0.40, HRV 0.20, "
+            "and interval features 0.40. Not clinically validated."
+        )
+        st.dataframe(analysis.quality_report, hide_index=True, width="stretch")
+        st.dataframe(analysis.lead_reliability, hide_index=True, width="stretch")
+        st.dataframe(analysis.feature_reliability, hide_index=True, width="stretch")
+    elif page == "Model Results":
+        st.subheader("Research model outputs")
+        primary = predictions["reliability_guided_xgboost_full"]
+        primary_probabilities = primary["probabilities"][0]
+        primary_predictions = primary["predictions"][0]
+        abnormal_positive = [
+            name for name, positive in primary_predictions.items()
+            if name != "NORM" and positive
+        ]
+        if analysis.reliability_score < 0.50:
+            risk = "Moderate"
+            reason = "Reliability below 0.50; outputs require caution."
+        elif len(abnormal_positive) >= 2:
+            risk = "High"
+            reason = "At least two non-NORM classes crossed their saved thresholds."
+        elif abnormal_positive:
+            risk = "Moderate"
+            reason = "One non-NORM class crossed its saved threshold."
+        else:
+            risk = "Low"
+            reason = "No non-NORM class crossed its saved threshold."
+        st.metric("Research triage category", risk)
+        st.caption(
+            f"{reason} Thresholds are model-specific and these heuristic bands "
+            "are not clinical risk estimates."
+        )
+        st.caption(
+            "Research triage rules: Low = no positive non-NORM class and reliability ≥ 0.50; "
+            "Moderate = one positive class or reliability < 0.50; High = at least two "
+            "positive non-NORM classes and reliability ≥ 0.50."
+        )
+        st.dataframe(
+            pd.DataFrame(
+                [
+                    {
+                        "Model": name,
+                        "Class": class_name,
+                        "Probability (uncalibrated)": output["probabilities"][0][class_name],
+                        "Threshold": output["thresholds"][class_name],
+                        "Threshold positive": output["predictions"][0][class_name],
+                    }
+                    for name, output in predictions.items()
+                    for class_name in output["class_names"]
+                ]
+            ),
+            hide_index=True,
+            width="stretch",
+        )
+        st.caption(
+            "Models loaded from saved artifacts: " + ", ".join(sorted(predictions))
+            + ". Random Forest is omitted because its saved artifact is absent."
+        )
     else:
-        render_model_results_page(active_page)
+        st.subheader("Held-out evaluation reports")
+        reports = [
+            ("XGBoost", "xgboost_report.json"),
+            ("Reliability-guided XGBoost", "reliability_guided_report.json"),
+            ("Reliability-guided XGBoost (full)", "reliability_guided_full_report.json"),
+            ("1D CNN", "cnn_training_report.json"),
+        ]
+        rows = []
+        report_dir = Path(__file__).resolve().parent / "reports"
+        for model_name, filename in reports:
+            path = report_dir / filename
+            if not path.is_file():
+                continue
+            report = json.loads(path.read_text(encoding="utf-8"))
+            metrics = report.get("test_metrics", {})
+            rows.append(
+                {
+                    "Model": model_name,
+                    "Test records": metrics.get("num_samples"),
+                    "Macro F1": metrics.get("macro_f1"),
+                    "Macro AUROC": metrics.get("macro_auroc"),
+                    "Macro sensitivity": metrics.get("macro_sensitivity"),
+                    "Macro specificity": metrics.get("macro_specificity"),
+                }
+            )
+        if rows:
+            st.dataframe(pd.DataFrame(rows), hide_index=True, width="stretch")
+            st.caption("Values are read from saved held-out test reports; they are not computed on this uploaded record.")
+        else:
+            st.info("No held-out evaluation reports are available.")
+
+
+def main() -> None:
+    """Initialize state, render shared chrome, and route to the active page."""
+    _render_integrated_app()
 
 
 if __name__ == "__main__":
