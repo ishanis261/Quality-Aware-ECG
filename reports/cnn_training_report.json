@@ -1,6 +1,6 @@
 {
   "model": "1d_cnn_multilabel",
-  "artifact_path": "D:\\miniproject\\Quality-Aware-ECG\\saved_models\\cnn_model.pt",
+  "artifact_path": "saved_models\\cnn_model.pt",
   "device": "cpu",
   "sampling_rate_hz": 500.0,
   "signal_shape": [

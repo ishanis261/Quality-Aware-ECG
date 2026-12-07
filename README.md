@@ -11,16 +11,30 @@ python -m pip install -r requirements.txt
 python -m streamlit run app.py
 ```
 
+The dashboard provides an overview, ECG analysis and viewer, feature and signal
+quality pages, model results, saved model evaluation, and report exports.
+Reports can be downloaded as a unified JSON bundle or as individual CSV tables.
+The Risk Assessment & Clinical Guidance page adds non-validated research
+workflow flags from the four saved model outputs and measured reliability; it
+does not provide diagnosis, clinical triage, or patient-risk percentages.
+
 The trained inference pipeline accepts 10-second, 500 Hz, standard 12-lead ECGs
 in physical millivolts. Upload an NPZ containing `raw_signal` (5000 × 12),
 `fs` (500), `lead_names` (standard lead names), and `units` (mV for every lead),
 or a CSV with one labeled column per lead and 5000 rows. The dashboard also
-offers locally available preprocessed NPZ records. It does not download the
-PTB-XL dataset.
+offers locally available preprocessed NPZ records. When the complete PTB-XL
+dataset is present under `data/ptb-xl/`, the dashboard can search its metadata
+and load one selected `records500/` ECG on request; it reads no waveform files
+when the app starts. The dataset is not downloaded by the app and is excluded
+from Git.
 
 The installed model contracts require all twelve leads, exactly 5000 samples,
 and 500 Hz. Inputs that do not meet those requirements are rejected rather than
 resampled, padded, or silently replaced.
+
+PTB-XL WFDB physical signals, original lead names, and units are preserved by
+the loader. The existing analysis contract requires millivolts; non-mV WFDB
+units are reported and rejected rather than silently converted or normalized.
 
 ## Models and interpretation
 
@@ -31,12 +45,22 @@ models use the actual signal-derived reliability score and feature order
 recorded by the trained artifacts. CNN and XGBoost probability outputs are
 uncalibrated.
 
-Model labels are research outputs, not diagnoses. The dashboard's Low,
-Moderate, and High triage bands count threshold-positive non-NORM classes from
-the full reliability-guided model: Low means none are positive and reliability
-is at least 0.50; Moderate means one is positive or reliability is below 0.50;
-High means at least two are positive and reliability is at least 0.50. These
-heuristic categories are not clinically validated.
+Model labels are research outputs, not diagnoses. The research follow-up flags
+use the actual per-class threshold decisions from all four saved models. A
+result is inconclusive if any expected model output is missing or invalid, or
+if overall or lead reliability falls below the existing 0.50 engineering
+caution boundary. Low requires complete agreeing outputs and no evaluated
+abnormal superclass flagged. Moderate covers possible abnormal outputs or
+model disagreement. High requires all four models to agree on at least one
+abnormal superclass, no class-level disagreement, and sufficient signal
+reliability. These are non-validated workflow rules, not clinical thresholds or
+patient-risk estimates.
+
+Clinical guidance is mapped only to the PTB-XL diagnostic superclasses
+supported by the models: NORM, MI, STTC, HYP, and CD. The outputs do not provide
+specific SCP-code subtypes or confirm a medical condition. Suggested
+assessments are general examples for healthcare professionals to consider,
+not patient-specific advice or treatment recommendations.
 
 Signal quality scores are heuristic engineering estimates based on SNR, and
 the overall reliability score aggregates lead and feature reliability using
@@ -48,6 +72,8 @@ Evaluation metrics shown in the dashboard come from saved held-out test reports.
 ## Limitations
 
 - This is a research-only prototype and must not be used for clinical decisions.
+- Severe symptoms such as chest pain, severe breathlessness, or fainting require
+  immediate emergency medical attention regardless of model output.
 - Model evaluation was performed on the PTB-XL dataset; external validation is
   not included.
 - Feature extraction requires NeuroKit2 and may report unavailable intervals

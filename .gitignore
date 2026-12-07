@@ -43,4 +43,5 @@ data/
 .venv_old/
 venv old/
 
-saved_models/random_forest.joblib
+saved_models/random_forest.joblib 
+data/ptb-xl/

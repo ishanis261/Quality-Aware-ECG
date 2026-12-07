@@ -673,5 +673,6 @@
       "feature": "lead_V4_maximum_amplitude_mv",
       "importance": 0.009934870526194572
     }
-  ]
+  ],
+  "threshold_provenance": "Per-label thresholds selected by validation F1 on PTB-XL fold 9; fold 10 was reserved for final evaluation and not used for threshold selection."
 }
