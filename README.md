@@ -13,7 +13,8 @@ python -m streamlit run app.py
 
 The dashboard provides an overview, ECG analysis and viewer, feature and signal
 quality pages, model results, saved model evaluation, and report exports.
-Reports can be downloaded as a unified JSON bundle or as individual CSV tables.
+Reports can be downloaded as a branded multi-page PDF, a high-resolution PNG
+summary, strict JSON research data, or individual CSV tables.
 The Risk Assessment & Clinical Guidance page adds non-validated research
 workflow flags from the four saved model outputs and measured reliability; it
 does not provide diagnosis, clinical triage, or patient-risk percentages.
@@ -27,6 +28,16 @@ dataset is present under `data/ptb-xl/`, the dashboard can search its metadata
 and load one selected `records500/` ECG on request; it reads no waveform files
 when the app starts. The dataset is not downloaded by the app and is excluded
 from Git.
+
+PNG/JPG/JPEG images and single- or multi-page PDFs can also be uploaded for
+preview, page selection, orientation correction, OCR/embedded-text inspection,
+grid/calibration-pulse detection, and conservative waveform digitization. Model
+inference on an image or PDF upload is enabled only when all 12 standard leads,
+25 mm/s paper speed, 10 mm/mV gain, 10-second strip durations, physical mV
+units, and high-confidence finite 5000-sample waveforms at 500 Hz are
+explicitly verified; otherwise inference is rejected with the specific reason
+and any partial lead traces are shown for preview only. No paper speed, gain,
+sampling rate, duration, lead ordering, or mV units are silently assumed.
 
 The installed model contracts require all twelve leads, exactly 5000 samples,
 and 500 Hz. Inputs that do not meet those requirements are rejected rather than

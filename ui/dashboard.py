@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 from pathlib import Path
+import re
 from typing import Any
 
 import numpy as np
@@ -15,6 +16,7 @@ import streamlit as st
 
 from deployment.inference_pipeline import (
     ECGAnalysis,
+    MODEL_LEADS,
     analyze_ecg_signal,
     load_uploaded_ecg,
 )
@@ -26,7 +28,14 @@ from src.ecg_loader import (
     search_ptbxl_metadata,
 )
 from ui.risk_assessment import EMERGENCY_WARNING, build_risk_assessment
-from ui.report_serialization import _json_safe
+from ui.report_serialization import serialize_research_report
+from ui.ecg_image_loader import (
+    ECGImagePageProcessing,
+    inspection_as_dict,
+    load_ecg_image_document,
+    process_ecg_image_page,
+)
+from ui.report_exports import build_pdf_report, build_png_summary, build_waveform_png
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 MODEL_CONFIG_PATH = PROJECT_ROOT / "deployment" / "model_config.json"
@@ -287,6 +296,175 @@ def _render_metric_cards(
             st.metric(label, display, border=True)
 
 
+def _render_image_processing_results(
+    processing: ECGImagePageProcessing,
+    *,
+    digest: str,
+    page_number: int,
+    original_image: Any,
+) -> tuple[dict[str, Any], bool]:
+    inspection = processing.inspection
+    reconstruction = processing.reconstruction
+    original_col, enhanced_col = st.columns(2, gap="small")
+    original_col.image(
+        original_image,
+        caption=f"Original upload · page {page_number}",
+        alt="Original uploaded ECG page",
+        width="stretch",
+    )
+    rotation_label = {
+        0: "0°",
+        90: "90° clockwise",
+        180: "180°",
+        270: "90° counter-clockwise",
+    }[inspection.orientation_degrees]
+    enhanced_col.image(
+        processing.enhanced_image,
+        caption=f"Enhanced and oriented · {rotation_label}",
+        alt="Contrast-enhanced ECG page after orientation correction",
+        width="stretch",
+    )
+    metrics = st.columns(4)
+    metrics[0].metric("OCR confidence", f"{inspection.ocr_confidence:.0%}", border=True)
+    metrics[1].metric(
+        "Orientation score", f"{inspection.orientation_score:.2f}", border=True
+    )
+    metrics[2].metric(
+        "ECG grid", "Detected" if inspection.grid_detected else "Not confirmed", border=True
+    )
+    metrics[3].metric(
+        "Calibration",
+        (
+            f"{inspection.paper_speed_mm_s:g} mm/s · "
+            f"{inspection.gain_mm_per_mv:g} mm/mV"
+            if inspection.calibration_confirmed
+            else "Not confirmed"
+        ),
+        border=True,
+    )
+    identified = (
+        ", ".join(inspection.identified_leads)
+        if inspection.identified_leads
+        else "No lead labels safely extracted"
+    )
+    st.caption(f"Lead regions identified: {identified}")
+    st.caption(
+        "OCR-confirmed labels: "
+        + (", ".join(inspection.explicit_leads) if inspection.explicit_leads else "None")
+        + " · Layout-inferred labels (not OCR-confirmed): "
+        + (", ".join(inspection.inferred_leads) if inspection.inferred_leads else "None")
+    )
+    grid_caption = (
+        f"Grid spacing: {inspection.grid_spacing_pixels or 'Not established'} px per small "
+        f"square · {inspection.pixels_per_mm or 'Not established'} px/mm"
+    )
+    if inspection.grid_distortion_fraction is not None:
+        grid_caption += (
+            f" · grid confidence {inspection.grid_confidence:.0%} · "
+            f"distortion {inspection.grid_distortion_fraction:.1%}"
+        )
+    st.caption(grid_caption)
+    if reconstruction.confidence is not None:
+        st.caption(
+            "Image reconstruction evidence score: "
+            f"{reconstruction.confidence:.0%} "
+            "(minimum OCR, grid, calibration, and trace-coverage evidence; not a probability)."
+        )
+    with st.expander("Extracted text for verification"):
+        st.text(inspection.ocr_text or "No text was recognized.")
+
+    lead_rows = []
+    for lead in MODEL_LEADS:
+        duration = reconstruction.lead_durations.get(lead)
+        lead_rows.append(
+            {
+                "Lead": lead,
+                "Label evidence": (
+                    "OCR-confirmed"
+                    if lead in inspection.explicit_leads
+                    else "Layout-inferred"
+                    if lead in inspection.inferred_leads
+                    else "Not identified"
+                ),
+                "Strip duration (s)": round(duration, 2) if duration is not None else None,
+                "Trace coverage": (
+                    f"{reconstruction.lead_trace_confidences[lead]:.0%}"
+                    if lead in reconstruction.lead_trace_confidences
+                    else "Not digitized"
+                ),
+                "Missing intervals (s)": (
+                    ", ".join(
+                        f"{start:.2f}-{end:.2f}"
+                        for start, end in reconstruction.lead_missing_segments[lead]
+                    )
+                    if reconstruction.lead_missing_segments.get(lead)
+                    else "None detected"
+                ),
+                "Digitization note": reconstruction.lead_digitization_warnings.get(
+                    lead, "None"
+                ),
+                "Waveform available": lead in reconstruction.lead_waveforms,
+            }
+        )
+    st.dataframe(
+        pd.DataFrame(lead_rows),
+        hide_index=True,
+        alt="ECG lead labels, strip durations, and digitization coverage",
+    )
+    if reconstruction.lead_waveforms:
+        available_leads = [
+            lead for lead in MODEL_LEADS if lead in reconstruction.lead_waveforms
+        ]
+        selected_lead = st.selectbox(
+            "Preview digitized lead",
+            available_leads,
+            key=f"ecg_image_lead_{digest[:12]}_{page_number}",
+        )
+        waveform = reconstruction.lead_waveforms[selected_lead]
+        waveform_figure = go.Figure(
+            go.Scatter(
+                x=np.arange(len(waveform)) / 500.0,
+                y=waveform,
+                mode="lines",
+                line={"color": "#2dd4bf", "width": 1.4},
+            )
+        )
+        waveform_figure.update_layout(
+            height=280,
+            margin={"l": 8, "r": 8, "t": 8, "b": 8},
+            xaxis_title="Time (s)",
+            yaxis_title="Voltage (mV)",
+            template="plotly_dark",
+        )
+        st.plotly_chart(
+            waveform_figure,
+            alt=(
+                f"Digitized waveform for lead {selected_lead}"
+                if reconstruction.signal is not None
+                else (
+                    f"Partial digitized waveform for lead {selected_lead}; "
+                    "not passed to model inference"
+                )
+            ),
+            width="stretch",
+        )
+    for warning in reconstruction.warnings:
+        st.warning(warning)
+    if reconstruction.signal is None:
+        st.error(
+            reconstruction.reason
+            or "The reconstructed signal did not meet the model input contract."
+        )
+    else:
+        st.success(
+            "All required signal properties were validated; image-based analysis is available."
+        )
+    inspection_data = inspection_as_dict(inspection)
+    inspection_data["reconstruction_confidence"] = reconstruction.confidence
+    inspection_data["digitization_method"] = reconstruction.digitization_method
+    return inspection_data, reconstruction.signal is not None
+
+
 def _render_analysis_input() -> None:
     st.subheader("Choose an ECG source", anchor=False)
     st.caption(
@@ -311,21 +489,27 @@ def _render_analysis_input() -> None:
     input_ready = False
     source_name = ""
     source_key: str | None = None
+    image_inspection_data: dict[str, Any] | None = None
+    image_reconstruction = None
 
     with st.container(border=True, key="analysis_card"):
         if source_mode == "Upload ECG":
             uploaded_file = st.file_uploader(
-                "Drop an ECG file here",
-                type=["npz", "csv"],
+                "Upload an ECG file or scanned report",
+                type=["npz", "csv", "png", "jpg", "jpeg", "pdf"],
                 help=(
                     "NPZ files must include raw_signal, fs, lead_names and mV units. "
-                    "CSV files need 5000 rows and one column for each standard lead."
+                    "CSV files need 5000 rows, one column per standard lead, and a "
+                    "sampling-rate value. PNG/JPG/JPEG/PDF pages are orientation-corrected, "
+                    "inspected for OCR/grid/calibration evidence, and digitized only when "
+                    "the full model input contract can be validated."
                 ),
                 key="ecg_upload",
             )
             if uploaded_file is not None:
                 source_name = uploaded_file.name
-                if Path(source_name).suffix.lower() == ".csv":
+                suffix = Path(source_name).suffix.lower()
+                if suffix == ".csv":
                     csv_sampling_rate = st.number_input(
                         "CSV sampling rate (Hz)",
                         min_value=1.0,
@@ -338,9 +522,77 @@ def _render_analysis_input() -> None:
                 source_key = (
                     f"upload:{source_name}:{digest}:{csv_sampling_rate}"
                 )
-                input_ready = True
+                if suffix in {".png", ".jpg", ".jpeg", ".pdf"}:
+                    try:
+                        image_document = load_ecg_image_document(file_contents, source_name)
+                    except ValueError as exc:
+                        st.error(f"Could not preview ECG document: {exc}")
+                    else:
+                        if len(image_document.pages) > 1:
+                            selected_page_number = st.selectbox(
+                                "PDF page",
+                                options=[page.page_number for page in image_document.pages],
+                                format_func=lambda value: f"Page {value} of {len(image_document.pages)}",
+                                key=f"ecg_pdf_page_{digest[:12]}",
+                            )
+                        else:
+                            selected_page_number = image_document.pages[0].page_number
+                        image_page = next(
+                            page
+                            for page in image_document.pages
+                            if page.page_number == selected_page_number
+                        )
+                        source_key = (
+                            f"upload:{source_name}:{digest}:page-{image_page.page_number}"
+                        )
+                        processing_key = f"{digest}:page-{image_page.page_number}"
+                        if (
+                            st.session_state.get("ecg_image_processing_key")
+                            == processing_key
+                        ):
+                            processing = st.session_state["ecg_image_processing"]
+                        else:
+                            try:
+                                with st.spinner(
+                                    "Correcting orientation and checking ECG image evidence…"
+                                ):
+                                    processing = process_ecg_image_page(image_page)
+                            except (ImportError, OSError, RuntimeError, ValueError) as exc:
+                                st.error(
+                                    "ECG image processing failed: "
+                                    f"{type(exc).__name__}: {exc}"
+                                )
+                                processing = None
+                            if processing is not None:
+                                st.session_state["ecg_image_processing_key"] = processing_key
+                                st.session_state["ecg_image_processing"] = processing
+
+                        if processing is not None:
+                            image_reconstruction = processing.reconstruction
+                            image_inspection_data, input_ready = (
+                                _render_image_processing_results(
+                                    processing,
+                                    digest=digest,
+                                    page_number=image_page.page_number,
+                                    original_image=image_page.image,
+                                )
+                            )
+                        else:
+                            st.image(
+                                image_page.image,
+                                caption=f"Original upload · page {image_page.page_number}",
+                                alt="Original uploaded ECG page",
+                                width="stretch",
+                            )
+                else:
+                    input_ready = suffix in {".npz", ".csv"}
             else:
-                st.caption("Supported formats: NPZ and labeled CSV.")
+                st.caption(
+                    "Accepted file types: NPZ (digital signal), CSV (labeled samples), "
+                    "PNG/JPG/JPEG (ECG image), and PDF (single- or multi-page document). "
+                    "Images/PDFs are digitized only when their calibration, leads, duration, "
+                    "units, and waveform coverage satisfy the model input contract."
+                )
 
         elif source_mode == "Local processed NPZ":
             local_paths = _available_local_ecgs()
@@ -492,7 +744,10 @@ def _render_analysis_input() -> None:
                         source_key = f"ptbxl:{loaded['filename_hr']}"
                         input_ready = True
 
-        st.caption("Required input: 5000 samples · 500 Hz · 12 standard leads · physical mV.")
+        st.caption(
+            "Digital model input contract: 5000 samples · 500 Hz · 12 standard leads · "
+            "physical mV. No such values are assumed for image uploads."
+        )
 
     if st.button(
         "Analyze ECG",
@@ -527,20 +782,40 @@ def _render_analysis_input() -> None:
                             "No unit conversion is applied."
                         )
                     record_id = str(loaded_ptbxl_record["ecg_id"])
-                    record_metadata = selected_ptbxl_row.to_dict()
+                    record_metadata = {
+                        **selected_ptbxl_row.to_dict(),
+                        "source": "PTB-XL record",
+                    }
                 else:
                     if source_mode == "Upload ECG":
                         if uploaded_file is None:
                             raise ValueError("Choose an ECG file before analysis.")
-                        signal, sampling_rate, lead_names = load_uploaded_ecg(
-                            uploaded_file.getvalue(),
-                            uploaded_file.name,
-                            sampling_rate_hz=(
-                                csv_sampling_rate
-                                if Path(uploaded_file.name).suffix.lower() == ".csv"
-                                else None
-                            ),
-                        )
+                        if Path(uploaded_file.name).suffix.lower() in {
+                            ".png",
+                            ".jpg",
+                            ".jpeg",
+                            ".pdf",
+                        }:
+                            if (
+                                image_reconstruction is None
+                                or image_reconstruction.signal is None
+                            ):
+                                raise ValueError(
+                                    "Image reconstruction did not satisfy the model input contract."
+                                )
+                            signal = image_reconstruction.signal
+                            sampling_rate = 500.0
+                            lead_names = MODEL_LEADS
+                        else:
+                            signal, sampling_rate, lead_names = load_uploaded_ecg(
+                                uploaded_file.getvalue(),
+                                uploaded_file.name,
+                                sampling_rate_hz=(
+                                    csv_sampling_rate
+                                    if Path(uploaded_file.name).suffix.lower() == ".csv"
+                                    else None
+                                ),
+                            )
                         record_id = Path(uploaded_file.name).stem
                     else:
                         if selected_path is None:
@@ -558,6 +833,8 @@ def _render_analysis_input() -> None:
                         else source_name
                     )
                     record_metadata = {"source": source_mode, "filename": source_name}
+                    if image_inspection_data is not None:
+                        record_metadata["image_reconstruction"] = image_inspection_data
 
                 analysis = analyze_ecg_signal(
                     signal,
@@ -584,6 +861,7 @@ def _render_analysis_input() -> None:
             st.session_state["ecg_analysis"] = analysis
             st.session_state["ecg_predictions"] = predictions
             st.session_state["analysis_record_name"] = source_name
+            st.session_state["analysis_record_id"] = record_id
             st.session_state["analysis_source_key"] = source_key
             st.session_state["analysis_record_metadata"] = record_metadata
             st.success("Analysis complete. Results are available in the workspace pages.")
@@ -1561,13 +1839,22 @@ def _build_research_report_payload(
     record_metadata: Any,
     evaluation_rows: list[dict[str, Any]],
     missing_reports: list[str],
+    record_id: str | None = None,
 ) -> dict[str, Any]:
+    resolved_record_id = record_id or Path(record_name).stem
+    metadata = record_metadata if isinstance(record_metadata, dict) else {}
     return {
         "report_type": "Quality-Aware ECG research analysis",
         "research_only": True,
+        "record_id": resolved_record_id,
         "record": {
+            "id": resolved_record_id,
             "name": record_name,
-            "metadata": record_metadata,
+            "metadata": metadata,
+            "input_source": metadata.get(
+                "source",
+                "PTB-XL record" if metadata.get("filename_hr") else None,
+            ),
             "sampling_rate_hz": analysis.sampling_rate,
             "sample_count": int(analysis.raw_signal.shape[0]),
             "duration_seconds": analysis.raw_signal.shape[0] / analysis.sampling_rate,
@@ -1583,6 +1870,7 @@ def _build_research_report_payload(
         "feature_reliability": _frame_records(analysis.feature_reliability),
         "saved_model_outputs": predictions,
         "risk_assessment": _assessment_for_analysis(analysis, predictions),
+        "image_reconstruction": metadata.get("image_reconstruction"),
         "saved_evaluation_metrics": evaluation_rows,
         "unavailable_evaluation_reports": missing_reports,
         "interpretation_note": (
@@ -1606,9 +1894,11 @@ def _build_research_report(
         st.session_state.get("analysis_record_metadata", {}),
         evaluation_rows,
         missing_reports,
+        str(st.session_state.get("analysis_record_id", Path(
+            str(st.session_state.get("analysis_record_name", "ecg_analysis"))
+        ).stem)),
     )
-    report = _json_safe(report)
-    return json.dumps(report, indent=2, allow_nan=False, default=str).encode("utf-8")
+    return serialize_research_report(report)
 
 
 def _render_reports(
@@ -1628,25 +1918,58 @@ def _render_reports(
     st.caption(
         f"Report record: `{st.session_state.get('analysis_record_name', 'Unknown')}`"
     )
-    report_name = (
-        str(st.session_state.get("analysis_record_name", "ecg_analysis"))
-        .replace(" ", "_")
-        .replace("/", "_")
+    raw_record_id = str(
+        st.session_state.get(
+            "analysis_record_id",
+            Path(str(st.session_state.get("analysis_record_name", "ecg_analysis"))).stem,
+        )
     )
+    report_name = re.sub(r"[^A-Za-z0-9._-]+", "_", raw_record_id).strip("._-")
+    report_name = report_name or "ecg_record"
     report_bytes = _build_research_report(analysis, predictions)
-    st.download_button(
-        "Download unified research report (JSON)",
-        data=report_bytes,
-        file_name=f"{report_name}_research_report.json",
-        mime="application/json",
+    report_payload = json.loads(report_bytes.decode("utf-8"))
+    pdf_bytes = build_pdf_report(
+        report_payload,
+        waveform_png=build_waveform_png(
+            analysis.raw_signal,
+            analysis.lead_names,
+            analysis.sampling_rate,
+        ),
+    )
+    png_bytes = build_png_summary(report_payload)
+    download_columns = st.columns(3, gap="small")
+    download_columns[0].download_button(
+        "Download PDF report",
+        data=pdf_bytes,
+        file_name=f"{report_name}_research_report.pdf",
+        mime="application/pdf",
         type="primary",
-        icon=":material/download:",
+        icon=":material/picture_as_pdf:",
+        key="download_research_report_pdf",
+        width="stretch",
+    )
+    download_columns[1].download_button(
+        "Download PNG summary",
+        data=png_bytes,
+        file_name=f"{report_name}_research_summary.png",
+        mime="image/png",
+        icon=":material/image:",
+        key="download_research_report_png",
+        width="stretch",
+    )
+    download_columns[2].download_button(
+        "Download JSON research data",
+        data=report_bytes,
+        file_name=f"{report_name}_research_data.json",
+        mime="application/json",
+        icon=":material/data_object:",
         key="download_research_report",
+        width="stretch",
     )
     st.caption(
         "The report includes the measured analysis tables, actual model outputs, "
-        "the research-only risk assessment, and saved evaluation metrics. "
-        "It does not include the source waveform."
+        "the research-only assessment, signal waveform (PDF), and saved evaluation "
+        "metrics. Missing numerical values are represented as Not available."
     )
 
     exports = (

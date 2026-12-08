@@ -45,6 +45,25 @@ class ECGInputValidationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "units"):
             load_uploaded_ecg(archive.getvalue(), "record.npz")
 
+    def test_valid_npz_upload_reorders_leads_and_preserves_units(self) -> None:
+        reversed_leads = tuple(reversed(MODEL_LEADS))
+        signal = np.tile(np.arange(12, dtype=float), (5000, 1))
+        archive = BytesIO()
+        np.savez(
+            archive,
+            raw_signal=signal,
+            fs=np.asarray(500),
+            lead_names=np.asarray(reversed_leads),
+            units=np.asarray(["mV"] * 12),
+        )
+
+        loaded, fs, leads = load_uploaded_ecg(archive.getvalue(), "record.npz")
+
+        self.assertEqual(loaded.shape, (5000, 12))
+        self.assertEqual(fs, 500.0)
+        self.assertEqual(leads, MODEL_LEADS)
+        self.assertEqual(loaded[0].tolist(), list(reversed(range(12))))
+
     def test_input_rejects_non_training_sampling_rate(self) -> None:
         with self.assertRaisesRegex(ValueError, "500 Hz"):
             validate_ecg_signal(

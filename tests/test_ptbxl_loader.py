@@ -207,6 +207,14 @@ class PTBXLLoaderTests(unittest.TestCase):
             if button.key == "download_research_report"
         ]
         self.assertEqual(len(report_downloads), 1)
+        download_keys = {button.key for button in app.download_button}
+        self.assertTrue(
+            {
+                "download_research_report_pdf",
+                "download_research_report_png",
+                "download_research_report",
+            }.issubset(download_keys)
+        )
         for model_name in expected_models:
             self.assertEqual(
                 set(predictions[model_name]["probabilities"][0]),

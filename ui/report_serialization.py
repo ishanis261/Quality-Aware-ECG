@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from datetime import date, datetime, time, timedelta
+import json
 import math
 from typing import Any
 
@@ -45,3 +46,13 @@ def _json_safe(value: Any) -> Any:
     if isinstance(value, np.generic):
         return _json_safe(value.item())
     return value
+
+
+def serialize_research_report(report: Any) -> bytes:
+    """Serialize a report with strict JSON and nulls for missing numeric values."""
+    return json.dumps(
+        _json_safe(report),
+        indent=2,
+        allow_nan=False,
+        default=str,
+    ).encode("utf-8")
