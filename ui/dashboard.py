@@ -324,75 +324,134 @@ def _render_image_processing_results(
         alt="Contrast-enhanced ECG page after orientation correction",
         width="stretch",
     )
-    metrics = st.columns(4)
-    metrics[0].metric("OCR confidence", f"{inspection.ocr_confidence:.0%}", border=True)
-    metrics[1].metric(
-        "Orientation score", f"{inspection.orientation_score:.2f}", border=True
-    )
-    metrics[2].metric(
-        "ECG grid", "Detected" if inspection.grid_detected else "Not confirmed", border=True
-    )
-    metrics[3].metric(
-        "Calibration",
-        (
-            f"{inspection.paper_speed_mm_s:g} mm/s · "
-            f"{inspection.gain_mm_per_mv:g} mm/mV"
-            if inspection.calibration_confirmed
-            else "Not confirmed"
-        ),
-        border=True,
-    )
-    identified = (
-        ", ".join(inspection.identified_leads)
-        if inspection.identified_leads
-        else "No lead labels safely extracted"
-    )
-    st.caption(f"Lead regions identified: {identified}")
-    st.caption(
-        "OCR-confirmed labels: "
-        + (", ".join(inspection.explicit_leads) if inspection.explicit_leads else "None")
-        + " · Layout-inferred labels (not OCR-confirmed): "
-        + (", ".join(inspection.inferred_leads) if inspection.inferred_leads else "None")
-    )
-    grid_caption = (
-        f"Grid spacing: {inspection.grid_spacing_pixels or 'Not established'} px per small "
-        f"square · {inspection.pixels_per_mm or 'Not established'} px/mm"
-    )
-    if inspection.grid_distortion_fraction is not None:
-        grid_caption += (
-            f" · grid confidence {inspection.grid_confidence:.0%} · "
-            f"distortion {inspection.grid_distortion_fraction:.1%}"
+    with st.container(border=True, key="reconstruction_quality_card"):
+        st.subheader("Reconstruction quality", anchor=False)
+        status_ready = reconstruction.signal is not None
+        st.badge(
+            "Validated for model inference"
+            if status_ready
+            else "Incomplete · model inference disabled",
+            icon=":material/verified:" if status_ready else ":material/block:",
+            color="green" if status_ready else "orange",
         )
-    st.caption(grid_caption)
-    if reconstruction.confidence is not None:
+        metrics = st.columns(4)
+        metrics[0].metric(
+            "Detected layout",
+            inspection.detected_layout,
+            border=True,
+        )
+        metrics[1].metric(
+            "Grid confidence",
+            (
+                f"{inspection.grid_confidence:.0%}"
+                if inspection.grid_detected
+                else f"Not confirmed ({inspection.grid_confidence:.0%})"
+            ),
+            border=True,
+        )
+        metrics[2].metric(
+            "Calibration confidence",
+            (
+                f"{inspection.calibration_confidence:.0%}"
+                if inspection.calibration_confirmed
+                else "Not confirmed"
+            ),
+            border=True,
+        )
+        metrics[3].metric(
+            "OCR-confirmed leads",
+            f"{len(inspection.explicit_leads)} / 12",
+            border=True,
+        )
+
+        cal_detail = (
+            f"{inspection.paper_speed_mm_s:g} mm/s · {inspection.gain_mm_per_mv:g} mm/mV"
+            if inspection.paper_speed_mm_s and inspection.gain_mm_per_mv
+            else "Speed/gain not confirmed"
+        )
+        boundary_note = (
+            "4-corner boundary warped"
+            if inspection.boundary_corrected
+            else "Original framing retained (no 4-corner warp)"
+        )
         st.caption(
-            "Image reconstruction evidence score: "
-            f"{reconstruction.confidence:.0%} "
-            "(minimum OCR, grid, calibration, and trace-coverage evidence; not a probability)."
+            f"Reconstruction status: {'Validated 5000 × 12 @ 500 Hz mV' if status_ready else 'Inference disabled'} · "
+            f"{cal_detail} · {inspection.calibration_pulse_count} calibration pulse(s) · "
+            f"OCR confidence {inspection.ocr_confidence:.0%} · Orientation score {inspection.orientation_score:.2f} · "
+            f"{boundary_note}"
         )
+
+        explicit_conf_text = (
+            ", ".join(
+                f"{lead} ({inspection.explicit_lead_confidences[lead]:.0%})"
+                if lead in inspection.explicit_lead_confidences
+                else lead
+                for lead in inspection.explicit_leads
+            )
+            if inspection.explicit_leads
+            else "None"
+        )
+        inferred_conf_text = (
+            ", ".join(
+                f"{lead} ({inspection.inferred_lead_confidences[lead]:.0%})"
+                if lead in inspection.inferred_lead_confidences
+                else lead
+                for lead in inspection.inferred_leads
+            )
+            if inspection.inferred_leads
+            else "None"
+        )
+        st.markdown(f"**OCR-confirmed lead labels:** {explicit_conf_text}")
+        st.markdown(
+            f"**Layout-inferred lead labels (not OCR-confirmed):** {inferred_conf_text}"
+        )
+
+        grid_caption = (
+            f"Grid spacing: {inspection.grid_spacing_pixels or 'Not established'} px per small "
+            f"square · {inspection.pixels_per_mm or 'Not established'} px/mm"
+        )
+        if inspection.grid_distortion_fraction is not None:
+            grid_caption += (
+                f" · grid confidence {inspection.grid_confidence:.0%} · "
+                f"distortion {inspection.grid_distortion_fraction:.1%}"
+            )
+        st.caption(grid_caption)
+        if reconstruction.confidence is not None:
+            st.caption(
+                "Overall reconstruction evidence score: "
+                f"{reconstruction.confidence:.0%} "
+                "(minimum OCR, grid, calibration, and trace-coverage evidence; not a probability)."
+            )
+
     with st.expander("Extracted text for verification"):
         st.text(inspection.ocr_text or "No text was recognized.")
 
     lead_rows = []
     for lead in MODEL_LEADS:
         duration = reconstruction.lead_durations.get(lead)
+        is_explicit = lead in inspection.explicit_leads
+        is_inferred = lead in inspection.inferred_leads
+        ocr_conf = inspection.explicit_lead_confidences.get(lead)
+        inf_conf = inspection.inferred_lead_confidences.get(lead)
+        label_conf = ocr_conf if is_explicit else inf_conf
         lead_rows.append(
             {
                 "Lead": lead,
-                "Label evidence": (
+                "Label source": (
                     "OCR-confirmed"
-                    if lead in inspection.explicit_leads
+                    if is_explicit
                     else "Layout-inferred"
-                    if lead in inspection.inferred_leads
+                    if is_inferred
                     else "Not identified"
                 ),
-                "Strip duration (s)": round(duration, 2) if duration is not None else None,
-                "Trace coverage": (
+                "Label confidence": f"{label_conf:.0%}" if label_conf is not None else "Not available",
+                "Duration (s)": round(duration, 2) if duration is not None else None,
+                "Reconstruction confidence": (
                     f"{reconstruction.lead_trace_confidences[lead]:.0%}"
                     if lead in reconstruction.lead_trace_confidences
                     else "Not digitized"
                 ),
-                "Missing intervals (s)": (
+                "Missing segments (s)": (
                     ", ".join(
                         f"{start:.2f}-{end:.2f}"
                         for start, end in reconstruction.lead_missing_segments[lead]
@@ -409,8 +468,17 @@ def _render_image_processing_results(
     st.dataframe(
         pd.DataFrame(lead_rows),
         hide_index=True,
-        alt="ECG lead labels, strip durations, and digitization coverage",
+        width="stretch",
+        alt="ECG lead label source, confidence, strip duration, missing segments, and reconstruction confidence",
     )
+    if inspection.rhythm_strips:
+        rhythm_summary = ", ".join(
+            f"{name} ({inspection.rhythm_durations[name]:.2f} s)"
+            if name in inspection.rhythm_durations
+            else name
+            for name in inspection.rhythm_strips
+        )
+        st.caption(f"Detected rhythm strip(s): {rhythm_summary}")
     if reconstruction.lead_waveforms:
         available_leads = [
             lead for lead in MODEL_LEADS if lead in reconstruction.lead_waveforms

@@ -51,6 +51,7 @@ class LeadRegion:
     y_end: int
     baseline_y: float
     duration_seconds: float
+    is_rhythm_strip: bool = False
 
 
 @dataclass(frozen=True)
@@ -101,6 +102,13 @@ class ImageProcessingResult:
     lead_digitization_warnings: Mapping[str, str]
     reconstructed_signal: np.ndarray | None
     warnings: tuple[str, ...]
+    boundary_corrected: bool = False
+    detected_layout: str = "unconfirmed"
+    explicit_lead_confidences: Mapping[str, float] = None  # type: ignore[assignment]
+    inferred_lead_confidences: Mapping[str, float] = None  # type: ignore[assignment]
+    rhythm_strips: tuple[str, ...] = ()
+    rhythm_durations: Mapping[str, float] = None  # type: ignore[assignment]
+    rhythm_waveforms: Mapping[str, np.ndarray] = None  # type: ignore[assignment]
 
 
 _LEAD_CANONICAL = {
@@ -114,6 +122,12 @@ _LEAD_CANONICAL = {
 }
 _LIMB_LEADS = ("I", "II", "III", "AVR", "AVL", "AVF")
 _CHEST_LEADS = tuple(f"V{index}" for index in range(1, 7))
+_LAYOUT_3X4_COLS = (
+    ("I", "II", "III"),
+    ("AVR", "AVL", "AVF"),
+    ("V1", "V2", "V3"),
+    ("V4", "V5", "V6"),
+)
 _SPEED_PATTERN = re.compile(
     r"(\d{1,3}(?:\.\d+)?)\s*mm\s*/\s*(?:s|sec(?:ond)?s?)(?![a-z])",
     re.IGNORECASE,
@@ -156,25 +170,100 @@ def _ordered_corners(points: np.ndarray) -> np.ndarray:
     return ordered
 
 
+def _quad_is_usable(points: np.ndarray, width: int, height: int) -> bool:
+    source = _ordered_corners(points)
+    tl, tr, br, bl = source
+    w_top = float(np.linalg.norm(tr - tl))
+    w_bot = float(np.linalg.norm(br - bl))
+    h_left = float(np.linalg.norm(bl - tl))
+    h_right = float(np.linalg.norm(br - tr))
+    if min(w_top, w_bot, h_left, h_right) < 100.0:
+        return False
+    aspect = max(w_top, w_bot) / max(1.0, min(h_left, h_right))
+    if not (0.35 <= aspect <= 3.5):
+        return False
+    # Skip warping if the quad is already essentially the full image frame.
+    margin = max(6.0, min(width, height) * 0.008)
+    full_frame = np.asarray([[0, 0], [width - 1, 0], [width - 1, height - 1], [0, height - 1]], dtype=np.float32)
+    if float(np.max(np.abs(source - full_frame))) <= margin:
+        return False
+    return True
+
+
 def correct_document_perspective(image: np.ndarray) -> tuple[np.ndarray, bool]:
     """Warp a dominant four-sided paper boundary; retain input if ambiguous."""
+    height_img, width_img = image.shape[:2]
     gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
-    blurred = cv2.GaussianBlur(gray, (5, 5), 0)
-    edges = cv2.Canny(blurred, 35, 115)
-    edges = cv2.dilate(edges, np.ones((3, 3), dtype=np.uint8), iterations=1)
-    contours, _ = cv2.findContours(
-        edges, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE
-    )
-    image_area = float(image.shape[0] * image.shape[1])
+    image_area = float(height_img * width_img)
     candidates: list[tuple[float, np.ndarray]] = []
-    for contour in contours:
-        area = float(cv2.contourArea(contour))
-        if area < image_area * 0.2:
-            continue
-        perimeter = cv2.arcLength(contour, True)
-        polygon = cv2.approxPolyDP(contour, 0.025 * perimeter, True)
-        if len(polygon) == 4 and cv2.isContourConvex(polygon):
-            candidates.append((area, polygon.reshape(4, 2).astype(np.float32)))
+
+    # 1. Illumination-normalized edges handle shadows on photographed sheets.
+    sigma = max(18.0, min(height_img, width_img) * 0.06)
+    bg = cv2.GaussianBlur(gray, (0, 0), sigmaX=sigma, sigmaY=sigma)
+    norm_gray = cv2.divide(gray, np.maximum(bg, 1), scale=215)
+    for source_gray in (gray, norm_gray):
+        blurred = cv2.GaussianBlur(source_gray, (5, 5), 0)
+        edges = cv2.Canny(blurred, 30, 110)
+        edges = cv2.dilate(edges, np.ones((3, 3), dtype=np.uint8), iterations=1)
+        contours, _ = cv2.findContours(
+            edges, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE
+        )
+        for contour in contours:
+            area = float(cv2.contourArea(contour))
+            if area < image_area * 0.22:
+                continue
+            perimeter = cv2.arcLength(contour, True)
+            for eps in (0.02, 0.03, 0.045):
+                polygon = cv2.approxPolyDP(contour, eps * perimeter, True)
+                if len(polygon) == 4 and cv2.isContourConvex(polygon):
+                    quad = polygon.reshape(4, 2).astype(np.float32)
+                    if _quad_is_usable(quad, width_img, height_img):
+                        candidates.append((area, quad))
+                        break
+
+    # 2. Bright-paper segmentation fallback for sheets photographed against darker surfaces.
+    if not candidates:
+        hsv = cv2.cvtColor(image, cv2.COLOR_BGR2HSV)
+        paper_score = cv2.subtract(hsv[..., 2], (hsv[..., 1] // 3))
+        blurred_score = cv2.GaussianBlur(paper_score, (9, 9), 0)
+        paper_mask = cv2.threshold(
+            blurred_score, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU
+        )[1]
+        close_k = max(11, (min(height_img, width_img) // 60) | 1)
+        kernel = np.ones((close_k, close_k), dtype=np.uint8)
+        paper_mask = cv2.morphologyEx(paper_mask, cv2.MORPH_CLOSE, kernel)
+        paper_mask = cv2.morphologyEx(paper_mask, cv2.MORPH_OPEN, kernel)
+        contours, _ = cv2.findContours(
+            paper_mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE
+        )
+        for contour in sorted(contours, key=cv2.contourArea, reverse=True)[:3]:
+            area = float(cv2.contourArea(contour))
+            if not (image_area * 0.25 <= area <= image_area * 0.94):
+                continue
+            perimeter = cv2.arcLength(contour, True)
+            matched = False
+            for eps in (0.02, 0.035, 0.05):
+                polygon = cv2.approxPolyDP(contour, eps * perimeter, True)
+                if len(polygon) == 4 and cv2.isContourConvex(polygon):
+                    quad = polygon.reshape(4, 2).astype(np.float32)
+                    if _quad_is_usable(quad, width_img, height_img):
+                        candidates.append((area, quad))
+                        matched = True
+                        break
+            if not matched:
+                rect = cv2.minAreaRect(contour)
+                rect_area = float(rect[1][0] * rect[1][1])
+                if rect_area > 0 and area / rect_area >= 0.80:
+                    box = cv2.boxPoints(rect).astype(np.float32)
+                    if (
+                        np.all(box[:, 0] >= -width_img * 0.05)
+                        and np.all(box[:, 0] <= width_img * 1.05)
+                        and np.all(box[:, 1] >= -height_img * 0.05)
+                        and np.all(box[:, 1] <= height_img * 1.05)
+                        and _quad_is_usable(box, width_img, height_img)
+                    ):
+                        candidates.append((area, np.clip(box, [0, 0], [width_img - 1, height_img - 1])))
+
     if not candidates:
         return image.copy(), False
 
@@ -470,18 +559,39 @@ def _detect_document_grid(image: np.ndarray) -> GridMetrics:
     )
 
 
-def detect_calibration_pulses(
+def _ink_contrast(image: np.ndarray, pixels_per_mm: float = 4.0) -> np.ndarray:
+    """Suppress colored grids and uneven shadows to isolate dark ECG ink."""
+    ink = np.max(image, axis=2)
+    k = max(9, int(round(pixels_per_mm * 2.5)) | 1)
+    max_k = max(3, (min(ink.shape[:2]) // 2) | 1)
+    k = min(k, max_k)
+    if k % 2 == 0:
+        k = max(3, k - 1)
+    kernel = np.ones((k, k), dtype=np.uint8)
+    background = cv2.morphologyEx(ink, cv2.MORPH_CLOSE, kernel)
+    return np.clip(background.astype(np.int16) - ink.astype(np.int16), 0, 255).astype(np.uint8)
+
+
+def _normalize_ink_for_ocr(crop: np.ndarray) -> np.ndarray:
+    """Normalize local paper illumination and suppress colored grids for OCR."""
+    ink = np.max(crop, axis=2)
+    sigma = max(12.0, min(ink.shape[:2]) * 0.18)
+    bg = cv2.GaussianBlur(ink, (0, 0), sigmaX=sigma, sigmaY=sigma)
+    normalized = cv2.divide(ink, np.maximum(bg, 1), scale=240)
+    return cv2.copyMakeBorder(
+        normalized, 16, 16, 16, 16, cv2.BORDER_CONSTANT, value=255
+    )
+
+
+def _detect_connected_pulses(
     image: np.ndarray,
-    pixels_per_mm: float | None,
-) -> tuple[PulseDetection, ...]:
-    """Find square 1 mV calibration marks from their physical grid proportions."""
-    if pixels_per_mm is None or pixels_per_mm <= 0:
-        return ()
-    gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
-    threshold = int(min(155, max(100, np.percentile(gray, 25) - 10)))
-    binary = cv2.threshold(gray, threshold, 255, cv2.THRESH_BINARY_INV)[1]
+    pixels_per_mm: float,
+) -> list[PulseDetection]:
+    contrast = _ink_contrast(image, pixels_per_mm)
+    thresh = float(np.clip(np.percentile(contrast, 99) * 0.32, 42.0, 78.0))
+    binary = (contrast >= thresh).astype(np.uint8) * 255
     count, _, stats, _ = cv2.connectedComponentsWithStats(binary, connectivity=8)
-    detections = []
+    detections: list[PulseDetection] = []
     for x, y, width, height, area in stats[1:count]:
         width_mm = width / pixels_per_mm
         height_mm = height / pixels_per_mm
@@ -513,6 +623,48 @@ def detect_calibration_pulses(
                     confidence=float(0.5 * ratio_score + 0.5 * size_score),
                 )
             )
+    return detections
+
+
+def detect_calibration_pulses(
+    image: np.ndarray,
+    pixels_per_mm: float | None,
+) -> tuple[PulseDetection, ...]:
+    """Find square 1 mV calibration marks from their physical grid proportions."""
+    if pixels_per_mm is None or pixels_per_mm <= 0:
+        return ()
+    detections = _detect_connected_pulses(image, pixels_per_mm)
+    if len(detections) < 3:
+        # Fallback on raw grayscale threshold for low-contrast scans.
+        gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+        threshold = int(min(155, max(100, np.percentile(gray, 25) - 10)))
+        binary = cv2.threshold(gray, threshold, 255, cv2.THRESH_BINARY_INV)[1]
+        count, _, stats, _ = cv2.connectedComponentsWithStats(binary, connectivity=8)
+        existing = {(d.x, d.y) for d in detections}
+        for x, y, width, height, area in stats[1:count]:
+            if (int(x), int(y)) in existing:
+                continue
+            width_mm = width / pixels_per_mm
+            height_mm = height / pixels_per_mm
+            if (
+                3.5 <= width_mm <= 7.5
+                and 7.5 <= height_mm <= 12.5
+                and area >= pixels_per_mm * pixels_per_mm * 2.0
+            ):
+                ratio_score = max(0.0, 1.0 - abs(width_mm / height_mm - 0.5) / 0.5)
+                size_score = max(
+                    0.0,
+                    1.0 - (abs(width_mm - 5.0) / 5.0 + abs(height_mm - 10.0) / 10.0) / 2.0,
+                )
+                detections.append(
+                    PulseDetection(
+                        x=int(x),
+                        y=int(y),
+                        width=int(width),
+                        height=int(height),
+                        confidence=float(0.5 * ratio_score + 0.5 * size_score),
+                    )
+                )
     detections.sort(key=lambda mark: (mark.y, mark.x))
     return tuple(detections)
 
@@ -578,47 +730,72 @@ def _ocr_label_columns(
 ) -> list[OCRSpan]:
     height, width = image.shape[:2]
     spans: list[OCRSpan] = []
+    scale = 2.0
+    pad = 16
     if calibration_rows:
-        pulse_right = max(pulse.x + pulse.width for pulse in calibration_rows[:6])
-        left_x0 = max(0, pulse_right + 1)
-        left_x1 = min(int(width * 0.26), left_x0 + max(105, int(width * 0.045)))
         y0 = max(
             0,
-            min(int(pulse.baseline_y - pulse.height * 1.2) for pulse in calibration_rows[:6]),
+            min(int(pulse.baseline_y - pulse.height * 1.2) for pulse in calibration_rows),
         )
         y1 = min(
             height,
-            max(int(pulse.baseline_y + pulse.height * 0.5) for pulse in calibration_rows[:6]),
+            max(int(pulse.baseline_y + pulse.height * 0.5) for pulse in calibration_rows),
         )
+    else:
+        y0, y1 = int(height * 0.12), int(height * 0.92)
+
+    if len(calibration_rows) >= 10:
+        pulse_right = max(pulse.x + pulse.width for pulse in calibration_rows)
+        left_x0 = max(0, pulse_right + 1)
+        left_x1 = min(int(width * 0.28), left_x0 + max(110, int(width * 0.08)))
+        columns: tuple[tuple[str, int, int], ...] = (
+            ("label-column-limb", left_x0, left_x1),
+        )
+    elif len(calibration_rows) in (3, 4):
+        pulse_right = max(pulse.x + pulse.width for pulse in calibration_rows)
+        col_w = max(105, int(width * 0.07))
+        c0 = max(0, pulse_right + 1)
+        columns = (
+            ("label-column-0", c0, min(int(width * 0.25), c0 + col_w)),
+            ("label-column-1", int(width * 0.25), min(int(width * 0.50), int(width * 0.25) + col_w)),
+            ("label-column-2", int(width * 0.49), min(int(width * 0.74), int(width * 0.49) + col_w)),
+            ("label-column-3", int(width * 0.72), min(int(width * 0.95), int(width * 0.72) + col_w)),
+        )
+    elif calibration_rows:
+        pulse_right = max(pulse.x + pulse.width for pulse in calibration_rows[:6])
+        left_x0 = max(0, pulse_right + 1)
+        left_x1 = min(int(width * 0.26), left_x0 + max(105, int(width * 0.045)))
         right_x0 = int(width * 0.49)
         right_x1 = min(width, right_x0 + max(105, int(width * 0.045)))
+        columns = (
+            ("label-column-limb", left_x0, left_x1),
+            ("label-column-chest", right_x0, right_x1),
+        )
     else:
-        left_x0, left_x1 = int(width * 0.05), int(width * 0.24)
-        y0, y1 = int(height * 0.15), int(height * 0.90)
-        right_x0, right_x1 = int(width * 0.45), int(width * 0.65)
+        columns = (
+            ("label-column-limb", int(width * 0.03), int(width * 0.24)),
+            ("label-column-q1", int(width * 0.23), int(width * 0.48)),
+            ("label-column-chest", int(width * 0.47), int(width * 0.72)),
+            ("label-column-q3", int(width * 0.70), int(width * 0.95)),
+        )
 
-    columns = (
-        ("label-column-limb", left_x0, left_x1),
-        ("label-column-chest", right_x0, right_x1),
-    )
-    scale = 2.0
     for source, x0, x1 in columns:
+        if x1 <= x0:
+            continue
         crop = image[y0:y1, x0:x1]
         if crop.size == 0:
             continue
-        # Max across BGR channels keeps colored grid lines bright while keeping dark ink dark.
-        ink = np.max(crop, axis=2)
-        enlarged = cv2.resize(ink, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
-        col_spans = _recognized_lead_spans(
-            _parse_ocr(
-                _ocr_engine()(enlarged),
-                source=source,
-                scale=scale,
-                offset=(x0, y0),
-            )
+        norm = _normalize_ink_for_ocr(crop)
+        enlarged = cv2.resize(norm, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
+        raw_spans = _parse_ocr(
+            _ocr_engine()(enlarged),
+            source=source,
+            scale=scale,
+            offset=(x0 - pad, y0 - pad),
         )
-        if len(col_spans) < 6 and calibration_rows:
-            for pulse in calibration_rows[:6]:
+        col_spans = _recognized_lead_spans(raw_spans)
+        if calibration_rows and len(col_spans) < min(len(calibration_rows), 6):
+            for pulse in calibration_rows:
                 row_y0 = max(0, int(pulse.baseline_y - pulse.height * 1.2))
                 row_y1 = min(height, int(pulse.baseline_y + pulse.height * 0.5))
                 if any(row_y0 <= (s.box[1] + s.box[3]) / 2 <= row_y1 for s in col_spans):
@@ -626,21 +803,21 @@ def _ocr_label_columns(
                 row_crop = image[row_y0:row_y1, x0:x1]
                 if row_crop.size == 0:
                     continue
-                row_ink = np.max(row_crop, axis=2)
+                row_norm = _normalize_ink_for_ocr(row_crop)
                 row_up = cv2.resize(
-                    row_ink, None, fx=3.0, fy=3.0, interpolation=cv2.INTER_CUBIC
+                    row_norm, None, fx=3.0, fy=3.0, interpolation=cv2.INTER_CUBIC
                 )
                 row_spans = _recognized_lead_spans(
                     _parse_ocr(
                         _ocr_engine()(row_up),
                         source=source,
                         scale=3.0,
-                        offset=(x0, row_y0),
+                        offset=(x0 - pad, row_y0 - pad),
                     )
                 )
                 if not row_spans:
                     otsu = cv2.threshold(
-                        row_ink, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU
+                        row_norm, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU
                     )[1]
                     otsu_up = cv2.resize(
                         otsu, None, fx=3.0, fy=3.0, interpolation=cv2.INTER_CUBIC
@@ -650,7 +827,7 @@ def _ocr_label_columns(
                             _ocr_engine()(otsu_up),
                             source=source,
                             scale=3.0,
-                            offset=(x0, row_y0),
+                            offset=(x0 - pad, row_y0 - pad),
                         )
                     )
                 col_spans.extend(row_spans)
@@ -702,26 +879,52 @@ def digitize_lead_region(
     baseline_y: float,
     sampling_rate_hz: float = 500.0,
 ) -> DigitizationResult:
-    """Trace a lead and retain untraceable time spans as missing, never as samples."""
+    """Trace a lead using shadow/grid separation and continuity tracking; never fabricate gaps."""
     if pixels_per_mm <= 0 or paper_speed_mm_s <= 0 or gain_mm_per_mv <= 0:
         raise ValueError("Grid pitch, paper speed, and gain must be positive.")
-    gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
     x0, x1 = region.x_start, region.x_end
     y0, y1 = region.y_start, region.y_end
     duration = max(0, x1 - x0) / (pixels_per_mm * paper_speed_mm_s)
     if x1 <= x0 or y1 <= y0:
         return DigitizationResult(None, 0.0, duration, (), "Invalid lead region bounds.")
-    crop = gray[y0:y1, x0:x1]
-    if crop.size == 0:
+    crop_bgr = image[y0:y1, x0:x1]
+    if crop_bgr.size == 0:
         return DigitizationResult(None, 0.0, duration, (), "Lead region is empty.")
 
-    threshold = int(np.clip(np.percentile(crop, 18), 85, 150))
-    trace_mask = crop < threshold
+    contrast = _ink_contrast(crop_bgr, pixels_per_mm)
+    thresh = float(np.clip(np.percentile(contrast, 99) * 0.32, 42.0, 78.0))
+    trace_mask = contrast >= thresh
     pixel_y = np.full(x1 - x0, np.nan, dtype=np.float64)
+    prev_y: float | None = None
+    prev_col = -999
+    max_step = max(12.0, pixels_per_mm * 10.0)
     for column in range(trace_mask.shape[1]):
-        ys = np.flatnonzero(trace_mask[:, column]) + y0
-        if ys.size:
-            pixel_y[column] = float(np.median(ys))
+        ys = np.flatnonzero(trace_mask[:, column])
+        if not ys.size:
+            continue
+        breaks = np.flatnonzero(np.diff(ys) > 2)
+        segments = np.split(ys, breaks + 1)
+        centers = []
+        weights = []
+        for seg in segments:
+            seg_w = contrast[seg, column].astype(np.float64)
+            w_sum = float(seg_w.sum())
+            centroid = float(np.dot(seg + y0, seg_w) / max(w_sum, 1.0))
+            centers.append(centroid)
+            weights.append(w_sum)
+        if len(centers) == 1:
+            chosen = centers[0]
+        elif prev_y is not None and (column - prev_col) <= 12:
+            best_idx = int(np.argmin([abs(c - prev_y) for c in centers]))
+            if abs(centers[best_idx] - prev_y) <= max_step:
+                chosen = centers[best_idx]
+            else:
+                chosen = centers[int(np.argmax(weights))]
+        else:
+            chosen = centers[int(np.argmax(weights))]
+        pixel_y[column] = chosen
+        prev_y = chosen
+        prev_col = column
     valid = np.isfinite(pixel_y)
     if not valid.any():
         return DigitizationResult(
@@ -799,41 +1002,219 @@ def digitize_lead_region(
     )
 
 
-def _infer_layout_labels(
+def _assign_layout_regions(
     hits: Sequence[tuple[str, float, tuple[float, float, float, float], str]],
-    row_baselines: Sequence[float],
+    row_pulses: Sequence[PulseDetection],
     image_width: int,
-) -> tuple[dict[tuple[int, str], tuple[str, float]], set[str]]:
-    assigned: dict[tuple[int, str], tuple[str, float]] = {}
-    left_rows: dict[int, tuple[str, float]] = {}
-    right_rows: dict[int, tuple[str, float]] = {}
-    for lead, confidence, box, source in hits:
-        x0, y0, x1, y1 = box
-        center_x, center_y = (x0 + x1) / 2, (y0 + y1) / 2
-        row = int(np.argmin(np.abs(np.asarray(row_baselines) - center_y)))
-        if abs(row_baselines[row] - center_y) > 0.55 * np.median(np.diff(row_baselines)):
-            continue
-        target = left_rows if center_x < image_width * 0.5 else right_rows
-        expected = _LIMB_LEADS if target is left_rows else _CHEST_LEADS
-        if row < len(expected) and expected[row] == lead:
-            if row not in target or confidence > target[row][1]:
-                target[row] = (lead, confidence)
+    image_height: int,
+    pixels_per_mm: float | None,
+    speed: float | None,
+) -> tuple[str, list[LeadRegion], dict[str, float], dict[str, float], list[LeadRegion]]:
+    """Detect 3x4, 6x2, 12x1, or rhythm-strip layouts without assuming fixed order."""
+    explicit_hits = [
+        (lead, conf, box, src)
+        for lead, conf, box, src in hits
+        if src != "ambiguous-layout-anchor" and conf >= 0.75
+    ]
+    explicit_by_lead: dict[str, float] = {}
+    for lead, conf, _, _ in explicit_hits:
+        explicit_by_lead[lead] = max(explicit_by_lead.get(lead, 0.0), conf)
 
-    inferred: set[str] = set()
-    if left_rows and right_rows:
-        for row, expected in enumerate(_LIMB_LEADS):
-            if row not in left_rows:
-                left_rows[row] = (expected, 0.45)
-                inferred.add(expected)
-        for row, expected in enumerate(_CHEST_LEADS):
-            if row not in right_rows:
-                right_rows[row] = (expected, 0.45)
-                inferred.add(expected)
-    for row, (lead, confidence) in left_rows.items():
-        assigned[(row, "left")] = (lead, confidence)
-    for row, (lead, confidence) in right_rows.items():
-        assigned[(row, "right")] = (lead, confidence)
-    return assigned, inferred
+    if not row_pulses or not pixels_per_mm or not speed:
+        return "unconfirmed", [], explicit_by_lead, {}, []
+
+    row_baselines = [pulse.baseline_y for pulse in row_pulses]
+    median_gap = (
+        float(np.median(np.diff(row_baselines)))
+        if len(row_baselines) >= 2
+        else image_height * 0.25
+    )
+
+    def _nearest_row(center_y: float) -> int | None:
+        idx = int(np.argmin(np.abs(np.asarray(row_baselines) - center_y)))
+        if abs(row_baselines[idx] - center_y) > 0.55 * median_gap:
+            return None
+        return idx
+
+    # Determine whether hits fall into 4 columns (3x4), 2 columns (6x2), or 1 column (12x1).
+    col4_hits: dict[tuple[int, int], tuple[str, float, tuple[float, float, float, float]]] = {}
+    for lead, conf, box, _ in explicit_hits:
+        row = _nearest_row((box[1] + box[3]) / 2)
+        if row is None or row >= 3:
+            continue
+        cx = (box[0] + box[2]) / 2
+        col = min(3, max(0, int(cx / (image_width / 4.0))))
+        if (row, col) not in col4_hits or conf > col4_hits[(row, col)][1]:
+            col4_hits[(row, col)] = (lead, conf, box)
+
+    has_four_col_evidence = any(col in (1, 3) for _, col in col4_hits)
+    if len(row_pulses) >= 11:
+        layout_name = "12x1"
+        main_rows = list(row_pulses[:12])
+        rhythm_rows = list(row_pulses[12:])
+        col_count = 1
+    elif (len(row_pulses) in (3, 4, 5) and has_four_col_evidence) or (
+        len({col for _, col in col4_hits}) >= 3
+    ):
+        main_rows = list(row_pulses[:3])
+        rhythm_rows = list(row_pulses[3:])
+        layout_name = "3x4 + rhythm strip" if rhythm_rows else "3x4"
+        col_count = 4
+    elif len(row_pulses) >= 6:
+        main_rows = list(row_pulses[:6])
+        rhythm_rows = list(row_pulses[6:])
+        layout_name = "6x2 + rhythm strip" if rhythm_rows else "6x2"
+        col_count = 2
+    else:
+        return "unconfirmed", [], explicit_by_lead, {}, []
+
+    # Map explicit hits into (row, col) cells and infer missing cells only when anchored.
+    cells: dict[tuple[int, int], tuple[str, float, str, tuple[float, float, float, float] | None]] = {}
+    for lead, conf, box, _ in explicit_hits:
+        cx, cy = (box[0] + box[2]) / 2, (box[1] + box[3]) / 2
+        row = _nearest_row(cy)
+        if row is None or row >= len(main_rows):
+            continue
+        col = 0 if col_count == 1 else min(col_count - 1, max(0, int(cx / (image_width / col_count))))
+        if (row, col) not in cells or conf > cells[(row, col)][1]:
+            cells[(row, col)] = (lead, conf, "OCR", box)
+
+    inferred_by_lead: dict[str, float] = {}
+    if col_count == 4:
+        present_cols = {c for _, c in cells}
+        if len(present_cols) >= 2:
+            for c_idx, expected_col in enumerate(_LAYOUT_3X4_COLS):
+                for r_idx, expected in enumerate(expected_col):
+                    if (r_idx, c_idx) not in cells and expected not in explicit_by_lead:
+                        cells[(r_idx, c_idx)] = (expected, 0.45, "layout-inferred", None)
+                        inferred_by_lead[expected] = 0.45
+    elif col_count == 2:
+        has_left = any(c == 0 for _, c in cells)
+        has_right = any(c == 1 for _, c in cells)
+        if has_left and has_right:
+            for c_idx, expected_col in enumerate((_LIMB_LEADS, _CHEST_LEADS)):
+                for r_idx, expected in enumerate(expected_col):
+                    if (r_idx, c_idx) not in cells and expected not in explicit_by_lead:
+                        cells[(r_idx, c_idx)] = (expected, 0.45, "layout-inferred", None)
+                        inferred_by_lead[expected] = 0.45
+    elif col_count == 1 and len(cells) >= 2:
+        for r_idx, expected in enumerate(MODEL_LEADS[: len(main_rows)]):
+            if (r_idx, 0) not in cells and expected not in explicit_by_lead:
+                cells[(r_idx, 0)] = (expected, 0.45, "layout-inferred", None)
+                inferred_by_lead[expected] = 0.45
+
+    left_edge = int(image_width * 0.065)
+    right_edge = int(image_width * 0.94) - int(2 * pixels_per_mm)
+    regions: list[LeadRegion] = []
+    for r_idx, pulse in enumerate(main_rows):
+        prev_gap = row_baselines[r_idx] - row_baselines[r_idx - 1] if r_idx else None
+        next_gap = (
+            row_baselines[r_idx + 1] - row_baselines[r_idx]
+            if r_idx < len(row_baselines) - 1
+            else None
+        )
+        gap_values = [v for v in (prev_gap, next_gap) if v is not None]
+        half_height = int(
+            max(12 * pixels_per_mm, (min(gap_values) if gap_values else 24 * pixels_per_mm) * 0.46)
+        )
+        y0 = max(0, int(pulse.baseline_y) - half_height)
+        y1 = min(image_height, int(pulse.baseline_y) + half_height)
+        for c_idx in range(col_count):
+            cell = cells.get((r_idx, c_idx))
+            if cell is None:
+                continue
+            lead, label_conf, label_source, label_box = cell
+            if col_count == 1:
+                x0 = max(pulse.x + pulse.width + int(6 * pixels_per_mm), left_edge)
+                x1 = right_edge
+            else:
+                col_step = image_width / col_count
+                base_x0 = (
+                    max(pulse.x + pulse.width + int(6 * pixels_per_mm), left_edge)
+                    if c_idx == 0
+                    else int(c_idx * col_step) + int(6 * pixels_per_mm)
+                )
+                x1 = (
+                    right_edge
+                    if c_idx == col_count - 1
+                    else int((c_idx + 1) * col_step) - int(2 * pixels_per_mm)
+                )
+                x0 = base_x0
+            if (
+                label_box is not None
+                and label_box[0] < x0 + 25 * pixels_per_mm
+                and label_box[2] < x1 - 10 * pixels_per_mm
+            ):
+                x0 = max(x0, int(np.ceil(label_box[2])) + 2)
+            if x1 <= x0:
+                continue
+            regions.append(
+                LeadRegion(
+                    lead=lead,
+                    label_source=label_source,
+                    label_confidence=label_conf,
+                    row_index=r_idx,
+                    x_start=x0,
+                    x_end=x1,
+                    y_start=y0,
+                    y_end=y1,
+                    baseline_y=pulse.baseline_y,
+                    duration_seconds=(x1 - x0) / (pixels_per_mm * speed),
+                    is_rhythm_strip=False,
+                )
+            )
+
+    rhythm_regions: list[LeadRegion] = []
+    for offset, pulse in enumerate(rhythm_rows):
+        r_idx = len(main_rows) + offset
+        prev_gap = row_baselines[r_idx] - row_baselines[r_idx - 1] if r_idx else None
+        next_gap = (
+            row_baselines[r_idx + 1] - row_baselines[r_idx]
+            if r_idx < len(row_baselines) - 1
+            else None
+        )
+        gap_values = [v for v in (prev_gap, next_gap) if v is not None]
+        half_height = int(
+            max(12 * pixels_per_mm, (min(gap_values) if gap_values else 24 * pixels_per_mm) * 0.46)
+        )
+        y0 = max(0, int(pulse.baseline_y) - half_height)
+        y1 = min(image_height, int(pulse.baseline_y) + half_height)
+        row_hits = [
+            (lead, conf, box)
+            for lead, conf, box, _ in explicit_hits
+            if _nearest_row((box[1] + box[3]) / 2) == r_idx
+        ]
+        if row_hits:
+            r_lead, r_conf, r_box = max(row_hits, key=lambda item: item[1])
+            r_source = "OCR"
+        else:
+            r_lead, r_conf, r_box = f"Rhythm {offset + 1}", 0.45, None
+            r_source = "layout-inferred"
+        x0 = max(pulse.x + pulse.width + int(6 * pixels_per_mm), left_edge)
+        if (
+            r_box is not None
+            and r_box[0] < x0 + 25 * pixels_per_mm
+            and r_box[2] < right_edge - 10 * pixels_per_mm
+        ):
+            x0 = max(x0, int(np.ceil(r_box[2])) + 2)
+        if right_edge > x0:
+            rhythm_regions.append(
+                LeadRegion(
+                    lead=r_lead,
+                    label_source=r_source,
+                    label_confidence=r_conf,
+                    row_index=r_idx,
+                    x_start=x0,
+                    x_end=right_edge,
+                    y_start=y0,
+                    y_end=y1,
+                    baseline_y=pulse.baseline_y,
+                    duration_seconds=(right_edge - x0) / (pixels_per_mm * speed),
+                    is_rhythm_strip=True,
+                )
+            )
+
+    return layout_name, regions, explicit_by_lead, inferred_by_lead, rhythm_regions
 
 
 def _select_calibration_rows(
@@ -882,7 +1263,7 @@ def _select_calibration_rows(
         ]
         candidates.append(representatives)
     best = max(candidates, key=lambda rows: (len(rows), sum(row.confidence for row in rows)))
-    return best if len(best) >= 6 else []
+    return best if len(best) >= 3 else []
 
 
 def analyze_ecg_image(
@@ -916,7 +1297,7 @@ def analyze_ecg_image(
     speed, gain, calibration_confidence = _parse_calibration(
         text, all_spans, embedded_text
     )
-    if speed is not None and gain is not None and len(pulses) >= 6:
+    if speed is not None and gain is not None and len(pulses) >= 3:
         calibration_confidence = min(
             calibration_confidence,
             float(np.mean([pulse.confidence for pulse in pulses])),
@@ -925,116 +1306,61 @@ def analyze_ecg_image(
     if not hits:
         hits = _explicit_lead_hits(page_spans, oriented.shape[1], oriented.shape[0])
 
-    row_pulses = row_pulses[:6]
-    row_baselines = [pulse.baseline_y for pulse in row_pulses]
-    layout_labels, inferred = _infer_layout_labels(
-        hits,
-        row_baselines,
-        oriented.shape[1],
-    ) if len(row_baselines) == 6 else ({}, set())
-
-    explicit_by_lead: dict[str, float] = {}
-    hits_by_lead_box: dict[str, tuple[float, float, float, float]] = {}
-    for lead, confidence, box, source in hits:
-        if source != "ambiguous-layout-anchor" and confidence >= 0.75:
-            if lead not in explicit_by_lead or confidence > explicit_by_lead[lead]:
-                explicit_by_lead[lead] = confidence
-                hits_by_lead_box[lead] = box
-    inferred.update(
-        lead
-        for lead, _ in layout_labels.values()
-        if lead not in explicit_by_lead
+    height, width = oriented.shape[:2]
+    detected_layout, regions, explicit_by_lead, inferred_by_lead, rhythm_regions = (
+        _assign_layout_regions(
+            hits,
+            row_pulses,
+            width,
+            height,
+            grid.pixels_per_mm,
+            speed,
+        )
     )
+    inferred = set(inferred_by_lead)
     lead_confidences = dict(explicit_by_lead)
-    for lead in inferred:
-        lead_confidences[lead] = 0.55
+    for lead, conf in inferred_by_lead.items():
+        if lead not in lead_confidences:
+            lead_confidences[lead] = conf
 
-    regions: list[LeadRegion] = []
     waveforms: dict[str, np.ndarray] = {}
     durations: dict[str, float] = {}
     trace_confidences: dict[str, float] = {}
     missing_segments: dict[str, tuple[tuple[float, float], ...]] = {}
     digitization_warnings: dict[str, str] = {}
-    height, width = oriented.shape[:2]
-    if len(row_baselines) == 6 and grid.pixels_per_mm and speed:
-        split_x = int(width * 0.5)
-        left_edge = int(width * 0.065)
-        right_edge = int(width * 0.94)
-        for row, pulse in enumerate(row_pulses):
-            previous_gap = (
-                row_baselines[row] - row_baselines[row - 1] if row else None
+    rhythm_waveforms: dict[str, np.ndarray] = {}
+    rhythm_durations: dict[str, float] = {}
+
+    if grid.pixels_per_mm and speed and gain is not None:
+        for region in regions:
+            attempt = digitize_lead_region(
+                oriented,
+                region,
+                pixels_per_mm=grid.pixels_per_mm,
+                paper_speed_mm_s=speed,
+                gain_mm_per_mv=gain,
+                baseline_y=region.baseline_y,
             )
-            next_gap = (
-                row_baselines[row + 1] - row_baselines[row]
-                if row < len(row_baselines) - 1
-                else None
+            durations[region.lead] = attempt.duration_seconds
+            trace_confidences[region.lead] = attempt.pixel_coverage
+            missing_segments[region.lead] = attempt.missing_segments_seconds
+            if attempt.warning is not None:
+                digitization_warnings[region.lead] = attempt.warning
+            if attempt.signal_mv is not None:
+                waveforms[region.lead] = attempt.signal_mv
+
+        for r_region in rhythm_regions:
+            attempt = digitize_lead_region(
+                oriented,
+                r_region,
+                pixels_per_mm=grid.pixels_per_mm,
+                paper_speed_mm_s=speed,
+                gain_mm_per_mv=gain,
+                baseline_y=r_region.baseline_y,
             )
-            half_height = int(
-                max(
-                    12 * grid.pixels_per_mm,
-                    min(
-                        value for value in (previous_gap, next_gap) if value is not None
-                    )
-                    * 0.46,
-                )
-            )
-            y0 = max(0, int(pulse.baseline_y) - half_height)
-            y1 = min(height, int(pulse.baseline_y) + half_height)
-            for side, x0, x1 in (
-                (
-                    "left",
-                    max(pulse.x + pulse.width + int(6 * grid.pixels_per_mm), left_edge),
-                    split_x - int(2 * grid.pixels_per_mm),
-                ),
-                (
-                    "right",
-                    split_x + int(6 * grid.pixels_per_mm),
-                    right_edge - int(2 * grid.pixels_per_mm),
-                ),
-            ):
-                label_info = layout_labels.get((row, side))
-                if label_info is None:
-                    continue
-                lead, label_confidence = label_info
-                label_box = hits_by_lead_box.get(lead)
-                region_x0 = x0
-                if (
-                    label_box is not None
-                    and label_box[0] < x0 + 25 * grid.pixels_per_mm
-                    and label_box[2] < x1 - 10 * grid.pixels_per_mm
-                ):
-                    region_x0 = max(x0, int(np.ceil(label_box[2])) + 2)
-                region = LeadRegion(
-                    lead=lead,
-                    label_source="OCR" if lead in explicit_by_lead else "layout-inferred",
-                    label_confidence=label_confidence,
-                    row_index=row,
-                    x_start=region_x0,
-                    x_end=x1,
-                    y_start=y0,
-                    y_end=y1,
-                    baseline_y=pulse.baseline_y,
-                    duration_seconds=(x1 - region_x0)
-                    / (grid.pixels_per_mm * speed),
-                )
-                regions.append(region)
-                if gain is None:
-                    continue
-                attempt = digitize_lead_region(
-                    oriented,
-                    region,
-                    pixels_per_mm=grid.pixels_per_mm,
-                    paper_speed_mm_s=speed,
-                    gain_mm_per_mv=gain,
-                    baseline_y=region.baseline_y,
-                )
-                durations[lead] = attempt.duration_seconds
-                trace_confidences[lead] = attempt.pixel_coverage
-                missing_segments[lead] = attempt.missing_segments_seconds
-                if attempt.warning is not None:
-                    digitization_warnings[lead] = attempt.warning
-                if attempt.signal_mv is not None:
-                    waveforms[lead] = attempt.signal_mv
+            rhythm_durations[r_region.lead] = attempt.duration_seconds
+            if attempt.signal_mv is not None:
+                rhythm_waveforms[r_region.lead] = attempt.signal_mv
 
     warnings: list[str] = []
     if not boundary_corrected:
@@ -1053,20 +1379,20 @@ def analyze_ecg_image(
         warnings.append("Paper speed was not confirmed by OCR or embedded PDF text.")
     if gain is None:
         warnings.append("Voltage gain was not confirmed by OCR or embedded PDF text.")
-    if len(pulses) < 6:
+    if len(pulses) < 3:
         warnings.append(
             f"Only {len(pulses)} row-aligned calibration pulse candidates were confirmed; "
-            "six lead rows are required."
+            "at least three lead rows are required."
         )
     if len(explicit_by_lead) < 12:
         warnings.append(
             f"OCR explicitly verified {len(explicit_by_lead)} unique lead labels; "
-            f"{len(inferred)} additional labels were inferred from the six-by-two layout."
+            f"{len(inferred)} additional labels were inferred from the {detected_layout} layout."
         )
     short_leads = [
-        f"{region.lead} ({region.duration_seconds:.2f} s)"
+        f"{region.lead} ({durations.get(region.lead, region.duration_seconds):.2f} s)"
         for region in regions
-        if region.duration_seconds < 10.0
+        if durations.get(region.lead, region.duration_seconds) < 10.0
     ]
     if short_leads:
         warnings.append(
@@ -1099,7 +1425,7 @@ def analyze_ecg_image(
         speed == 25.0
         and gain == 10.0
         and calibration_confidence >= 0.8
-        and len(pulses) >= 6
+        and len(pulses) >= 3
     )
     if (
         exact_ten_seconds
@@ -1140,7 +1466,7 @@ def analyze_ecg_image(
         calibration_confidence=calibration_confidence,
         grid=grid,
         calibration_pulses=pulses,
-        lead_regions=tuple(regions),
+        lead_regions=tuple(regions + rhythm_regions),
         lead_waveforms=waveforms,
         lead_durations=durations,
         lead_trace_confidences=trace_confidences,
@@ -1148,4 +1474,11 @@ def analyze_ecg_image(
         lead_digitization_warnings=digitization_warnings,
         reconstructed_signal=full_signal,
         warnings=tuple(warnings),
+        boundary_corrected=boundary_corrected,
+        detected_layout=detected_layout,
+        explicit_lead_confidences=explicit_by_lead,
+        inferred_lead_confidences=inferred_by_lead,
+        rhythm_strips=tuple(r.lead for r in rhythm_regions),
+        rhythm_durations=rhythm_durations,
+        rhythm_waveforms=rhythm_waveforms,
     )

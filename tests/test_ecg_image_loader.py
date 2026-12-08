@@ -12,6 +12,7 @@ from reportlab.pdfgen import canvas
 
 from deployment.inference_pipeline import MODEL_LEADS, analyze_ecg_signal
 from deployment.predict import ECGModelBundle
+from streamlit.testing.v1 import AppTest
 from ui.ecg_image_loader import (
     ECGImagePage,
     detect_grid_lines,
@@ -21,6 +22,11 @@ from ui.ecg_image_loader import (
     process_ecg_image_page,
     reconstruct_ecg_image,
     validate_reconstructed_signal,
+)
+from ui.ecg_image_processing import (
+    correct_document_perspective,
+    detect_calibration_pulses,
+    detect_ecg_grid,
 )
 
 
@@ -42,10 +48,27 @@ def _pdf_bytes() -> bytes:
     return output.getvalue()
 
 
-def _synthetic_ecg_image(width: int, height: int = 1440) -> Image.Image:
-    px_per_mm = 4
-    image = Image.new("RGB", (width, height), (255, 250, 250))
-    draw = ImageDraw.Draw(image)
+def _ecg_wave(x_arr: np.ndarray, amp_px: float) -> np.ndarray:
+    phase = (x_arr % 100.0) / 100.0
+    y = np.zeros_like(phase, dtype=float)
+    y += 0.15 * amp_px * np.exp(-((phase - 0.18) / 0.03) ** 2)
+    y -= 0.12 * amp_px * np.exp(-((phase - 0.30) / 0.012) ** 2)
+    y += 1.00 * amp_px * np.exp(-((phase - 0.33) / 0.014) ** 2)
+    y -= 0.25 * amp_px * np.exp(-((phase - 0.36) / 0.014) ** 2)
+    y += 0.28 * amp_px * np.exp(-((phase - 0.56) / 0.05) ** 2)
+    return y
+
+
+def _load_font(size: int = 22) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
+    for path in (r"C:\Windows\Fonts\arialbd.ttf", r"C:\Windows\Fonts\arial.ttf"):
+        try:
+            return ImageFont.truetype(path, size)
+        except OSError:
+            continue
+    return ImageFont.load_default(size=size)
+
+
+def _draw_grid(draw: ImageDraw.ImageDraw, width: int, height: int, px_per_mm: int = 4) -> None:
     for x in range(0, width, px_per_mm):
         color = (225, 160, 165) if (x % (5 * px_per_mm) == 0) else (245, 215, 218)
         draw.line([(x, 0), (x, height - 1)], fill=color, width=1)
@@ -53,28 +76,25 @@ def _synthetic_ecg_image(width: int, height: int = 1440) -> Image.Image:
         color = (225, 160, 165) if (y % (5 * px_per_mm) == 0) else (245, 215, 218)
         draw.line([(0, y), (width - 1, y)], fill=color, width=1)
 
-    font = ImageFont.load_default(size=22)
-    for path in (r"C:\Windows\Fonts\arialbd.ttf", r"C:\Windows\Fonts\arial.ttf"):
-        try:
-            font = ImageFont.truetype(path, 22)
-            break
-        except OSError:
-            continue
+
+def _synthetic_ecg_image(
+    width: int,
+    height: int = 1440,
+    *,
+    omit_leads: set[str] | None = None,
+    gap_lead: str | None = None,
+) -> Image.Image:
+    px_per_mm = 4
+    image = Image.new("RGB", (width, height), (255, 250, 250))
+    draw = ImageDraw.Draw(image)
+    _draw_grid(draw, width, height, px_per_mm)
+    font = _load_font(22)
+    omitted = omit_leads or set()
 
     left_leads = ["Lead I", "Lead II", "Lead III", "aVR", "aVL", "aVF"]
     right_leads = ["V1", "V2", "V3", "V4", "V5", "V6"]
     split_x = int(width * 0.5)
     right_edge = int(width * 0.94) - 8
-
-    def ecg_wave(x_arr: np.ndarray, amp_px: float) -> np.ndarray:
-        phase = (x_arr % 100.0) / 100.0
-        y = np.zeros_like(phase, dtype=float)
-        y += 0.15 * amp_px * np.exp(-((phase - 0.18) / 0.03) ** 2)
-        y -= 0.12 * amp_px * np.exp(-((phase - 0.30) / 0.012) ** 2)
-        y += 1.00 * amp_px * np.exp(-((phase - 0.33) / 0.014) ** 2)
-        y -= 0.25 * amp_px * np.exp(-((phase - 0.36) / 0.014) ** 2)
-        y += 0.28 * amp_px * np.exp(-((phase - 0.56) / 0.05) ** 2)
-        return y
 
     for row in range(6):
         by = 220 + row * 190
@@ -84,21 +104,66 @@ def _synthetic_ecg_image(width: int, height: int = 1440) -> Image.Image:
             fill=(0, 0, 0),
             width=2,
         )
-        draw.text((198, by - 36), left_leads[row], font=font, fill=(0, 0, 0))
-        draw.text((split_x + 28, by - 36), right_leads[row], font=font, fill=(0, 0, 0))
+        left_canonical = ("I", "II", "III", "AVR", "AVL", "AVF")[row]
+        if left_canonical not in omitted:
+            draw.text((198, by - 36), left_leads[row], font=font, fill=(0, 0, 0))
+        if right_leads[row] not in omitted:
+            draw.text((split_x + 28, by - 36), right_leads[row], font=font, fill=(0, 0, 0))
         left_start = 290
         left_end = split_x - 8
         if left_end > left_start:
             xs_l = np.arange(left_start, left_end + 1)
-            ys_l = by - np.round(ecg_wave(xs_l - left_start, 40.0)).astype(int)
+            ys_l = by - np.round(_ecg_wave(xs_l - left_start, 40.0)).astype(int)
             draw.line(list(zip(xs_l.tolist(), ys_l.tolist())), fill=(0, 0, 0), width=2)
         right_start = split_x + 90
         if right_edge > right_start:
             xs_r = np.arange(right_start, right_edge + 1)
-            ys_r = by - np.round(ecg_wave(xs_r - right_start, 40.0)).astype(int)
-            draw.line(list(zip(xs_r.tolist(), ys_r.tolist())), fill=(0, 0, 0), width=2)
+            ys_r = by - np.round(_ecg_wave(xs_r - right_start, 40.0)).astype(int)
+            if gap_lead == right_leads[row]:
+                mid = len(xs_r) // 2
+                draw.line(list(zip(xs_r[:mid - 30].tolist(), ys_r[:mid - 30].tolist())), fill=(0, 0, 0), width=2)
+                draw.line(list(zip(xs_r[mid + 30:].tolist(), ys_r[mid + 30:].tolist())), fill=(0, 0, 0), width=2)
+            else:
+                draw.line(list(zip(xs_r.tolist(), ys_r.tolist())), fill=(0, 0, 0), width=2)
 
     draw.text((150, height - 65), "25 mm/s   10 mm/mV", font=font, fill=(0, 0, 0))
+    return image
+
+
+def _synthetic_3x4_rhythm_image(width: int = 1600, height: int = 1080) -> Image.Image:
+    px_per_mm = 4
+    image = Image.new("RGB", (width, height), (255, 250, 250))
+    draw = ImageDraw.Draw(image)
+    _draw_grid(draw, width, height, px_per_mm)
+    font = _load_font(20)
+    cols = (
+        ("Lead I", "Lead II", "Lead III"),
+        ("aVR", "aVL", "aVF"),
+        ("V1", "V2", "V3"),
+        ("V4", "V5", "V6"),
+    )
+    col_step = width / 4.0
+    for row in range(3):
+        by = 200 + row * 210
+        px = 110
+        draw.line([(px, by), (px, by - 40), (px + 20, by - 40), (px + 20, by)], fill=(0, 0, 0), width=2)
+        for c_idx, col_leads in enumerate(cols):
+            lx = int(c_idx * col_step) + (38 if c_idx else 156)
+            draw.text((lx, by - 36), col_leads[row], font=font, fill=(0, 0, 0))
+            sx = lx + 82
+            ex = int((c_idx + 1) * col_step) - 10 if c_idx < 3 else int(width * 0.94) - 10
+            if ex > sx:
+                xs = np.arange(sx, ex + 1)
+                ys = by - np.round(_ecg_wave(xs - sx, 36.0)).astype(int)
+                draw.line(list(zip(xs.tolist(), ys.tolist())), fill=(0, 0, 0), width=2)
+    # Rhythm strip (row 3)
+    by = 850
+    draw.line([(110, by), (110, by - 40), (130, by - 40), (130, by)], fill=(0, 0, 0), width=2)
+    draw.text((156, by - 36), "Lead II", font=font, fill=(0, 0, 0))
+    xs = np.arange(240, int(width * 0.94) - 10)
+    ys = by - np.round(_ecg_wave(xs - 240, 36.0)).astype(int)
+    draw.line(list(zip(xs.tolist(), ys.tolist())), fill=(0, 0, 0), width=2)
+    draw.text((110, height - 60), "25 mm/s   10 mm/mV", font=font, fill=(0, 0, 0))
     return image
 
 
@@ -295,6 +360,89 @@ class ECGImageDocumentTests(unittest.TestCase):
                     "cnn",
                 }.issubset(predictions)
             )
+
+    def test_photographed_shadowed_sheet_corrects_boundary_and_detects_pulses(self) -> None:
+        sheet = np.asarray(_synthetic_ecg_image(width=1520, height=1440), dtype=np.float32)
+        # Apply a diagonal illumination shadow across the ECG sheet.
+        yy, xx = np.mgrid[0:sheet.shape[0], 0:sheet.shape[1]]
+        shadow = 1.0 - 0.35 * (xx / sheet.shape[1]) - 0.15 * (yy / sheet.shape[0])
+        shadowed_sheet = np.clip(sheet * shadow[..., None], 0, 255).astype(np.uint8)
+        # Place the sheet inside a darker desk background photo.
+        photo = np.full((1740, 1820, 3), 55, dtype=np.uint8)
+        photo[150:1590, 150:1670] = shadowed_sheet[:, :, ::-1]
+
+        warped, corrected = correct_document_perspective(photo)
+
+        self.assertTrue(corrected)
+        grid = detect_ecg_grid(warped)
+        self.assertTrue(grid.detected)
+        pulses = detect_calibration_pulses(warped, grid.pixels_per_mm)
+        self.assertGreaterEqual(len(pulses), 6)
+
+    def test_3x4_rhythm_strip_layout_measures_independent_durations_and_disables_inference(self) -> None:
+        image = _synthetic_3x4_rhythm_image()
+        buffer = BytesIO()
+        image.save(buffer, format="PNG")
+        document = load_ecg_image_document(buffer.getvalue(), "ecg_3x4.png")
+
+        processing = process_ecg_image_page(document.pages[0])
+
+        self.assertIsNone(processing.reconstruction.signal)
+        self.assertIn("3x4", processing.inspection.detected_layout)
+        self.assertIn("II", processing.inspection.rhythm_strips)
+        self.assertTrue(processing.reconstruction.lead_durations)
+        self.assertTrue(all(d < 4.0 for d in processing.reconstruction.lead_durations.values()))
+
+    def test_missing_waveform_gap_is_preserved_as_nan_and_blocks_inference(self) -> None:
+        image = _synthetic_ecg_image(width=2700, gap_lead="V1")
+        buffer = BytesIO()
+        image.save(buffer, format="PNG")
+        document = load_ecg_image_document(buffer.getvalue(), "gap_v1.png")
+
+        processing = process_ecg_image_page(document.pages[0])
+
+        self.assertIsNone(processing.reconstruction.signal)
+        self.assertIn("V1", processing.reconstruction.lead_waveforms)
+        self.assertTrue(np.isnan(processing.reconstruction.lead_waveforms["V1"]).any())
+        self.assertTrue(processing.reconstruction.lead_missing_segments.get("V1"))
+        self.assertIn("untraced waveform gaps", processing.reconstruction.reason or "")
+
+    def test_inferred_leads_are_never_reported_as_ocr_confirmed(self) -> None:
+        image = _synthetic_ecg_image(width=1520, omit_leads={"V2", "AVF"})
+        buffer = BytesIO()
+        image.save(buffer, format="PNG")
+        document = load_ecg_image_document(buffer.getvalue(), "partial_labels.png")
+
+        processing = process_ecg_image_page(document.pages[0])
+
+        self.assertIsNone(processing.reconstruction.signal)
+        self.assertNotIn("V2", processing.inspection.explicit_leads)
+        self.assertNotIn("AVF", processing.inspection.explicit_leads)
+        self.assertIn("V2", processing.inspection.inferred_leads)
+        self.assertIn("AVF", processing.inspection.inferred_leads)
+
+    def test_reconstruction_quality_dashboard_renders_in_apptest(self) -> None:
+        short_image = _synthetic_ecg_image(width=1520)
+        processing = process_ecg_image_page(
+            ECGImagePage(image=short_image, page_number=1, embedded_text="")
+        )
+
+        def script(proc_obj):
+            import streamlit as st
+            from ui.dashboard import _render_image_processing_results
+
+            _render_image_processing_results(
+                proc_obj,
+                digest="0123456789abcdef",
+                page_number=1,
+                original_image=proc_obj.enhanced_image,
+            )
+
+        app = AppTest.from_function(script, args=(processing,), default_timeout=60)
+        app.run()
+        self.assertFalse(app.exception, [item.message for item in app.exception])
+        subheaders = [item.value for item in app.subheader]
+        self.assertIn("Reconstruction quality", subheaders)
 
 
 if __name__ == "__main__":

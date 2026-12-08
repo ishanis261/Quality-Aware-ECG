@@ -62,6 +62,13 @@ class ImageInspection:
         default_factory=dict
     )
     lead_digitization_warnings: dict[str, str] = field(default_factory=dict)
+    detected_layout: str = "unconfirmed"
+    boundary_corrected: bool = False
+    calibration_confidence: float = 0.0
+    explicit_lead_confidences: dict[str, float] = field(default_factory=dict)
+    inferred_lead_confidences: dict[str, float] = field(default_factory=dict)
+    rhythm_strips: tuple[str, ...] = ()
+    rhythm_durations: dict[str, float] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -79,9 +86,11 @@ class ReconstructionResult:
         default_factory=dict
     )
     lead_digitization_warnings: dict[str, str] = field(default_factory=dict)
+    rhythm_waveforms: dict[str, np.ndarray] = field(default_factory=dict)
+    rhythm_durations: dict[str, float] = field(default_factory=dict)
     digitization_method: str = (
-        "Grid-calibrated pixel-center tracing with linear interpolation onto "
-        "500 Hz samples. Gaps over two image columns are retained as missing values."
+        "Grid-calibrated, illumination-normalized dark-ink tracing with continuity "
+        "tracking onto 500 Hz samples. Gaps over two image columns are retained as missing values."
     )
 
 
@@ -265,6 +274,13 @@ def _inspection_from_result(result: ImageProcessingResult) -> ImageInspection:
         lead_trace_confidences=dict(result.lead_trace_confidences),
         lead_missing_segments=dict(result.lead_missing_segments),
         lead_digitization_warnings=dict(result.lead_digitization_warnings),
+        detected_layout=result.detected_layout,
+        boundary_corrected=result.boundary_corrected,
+        calibration_confidence=result.calibration_confidence,
+        explicit_lead_confidences=dict(result.explicit_lead_confidences or {}),
+        inferred_lead_confidences=dict(result.inferred_lead_confidences or {}),
+        rhythm_strips=tuple(result.rhythm_strips),
+        rhythm_durations=dict(result.rhythm_durations or {}),
     )
 
 
@@ -293,7 +309,7 @@ def process_ecg_image_page(page: ECGImagePage) -> ECGImagePageProcessing:
                 ("mV",) * len(MODEL_LEADS),
                 calibration_confirmed=(
                     inspection.calibration_confirmed
-                    and inspection.calibration_pulse_count >= 6
+                    and inspection.calibration_pulse_count >= 3
                 ),
                 confidence=confidence,
             )
@@ -306,6 +322,8 @@ def process_ecg_image_page(page: ECGImagePage) -> ECGImagePageProcessing:
 
     if signal is None:
         reasons = []
+        if inspection.detected_layout == "unconfirmed":
+            reasons.append("ECG lead-strip layout could not be reliably confirmed")
         if len(result.explicit_leads) < len(MODEL_LEADS):
             reasons.append(
                 f"only {len(result.explicit_leads)} of 12 lead labels were OCR-confirmed"
@@ -325,11 +343,18 @@ def process_ecg_image_page(page: ECGImagePage) -> ECGImagePageProcessing:
                 f"{min(short_durations):.2f}-{max(short_durations):.2f} seconds, "
                 "not the required 10 seconds"
             )
+        missing_leads = [
+            lead for lead, gaps in result.lead_missing_segments.items() if gaps
+        ]
+        if missing_leads:
+            reasons.append(
+                "untraced waveform gaps remain in leads " + ", ".join(missing_leads)
+            )
         if not inspection.grid_detected:
             reasons.append("ECG grid spacing was not established")
         if not inspection.calibration_confirmed:
             reasons.append("paper speed and gain were not confirmed as 25 mm/s and 10 mm/mV")
-        elif inspection.calibration_pulse_count < 6:
+        elif inspection.calibration_pulse_count < 3:
             reasons.append(
                 f"only {inspection.calibration_pulse_count} row-aligned 1 mV calibration pulses were confirmed"
             )
@@ -358,6 +383,8 @@ def process_ecg_image_page(page: ECGImagePage) -> ECGImagePageProcessing:
         lead_trace_confidences=dict(result.lead_trace_confidences),
         lead_missing_segments=dict(result.lead_missing_segments),
         lead_digitization_warnings=dict(result.lead_digitization_warnings),
+        rhythm_waveforms=dict(result.rhythm_waveforms or {}),
+        rhythm_durations=dict(result.rhythm_durations or {}),
     )
     return ECGImagePageProcessing(
         inspection=inspection,
@@ -400,9 +427,12 @@ def inspection_as_dict(inspection: ImageInspection) -> dict[str, Any]:
     """Convert inspection evidence to a JSON-friendly mapping."""
     return {
         "identified_leads": list(inspection.identified_leads),
+        "detected_layout": inspection.detected_layout,
+        "boundary_corrected": inspection.boundary_corrected,
         "paper_speed_mm_s": inspection.paper_speed_mm_s,
         "gain_mm_per_mv": inspection.gain_mm_per_mv,
         "calibration_confirmed": inspection.calibration_confirmed,
+        "calibration_confidence": inspection.calibration_confidence,
         "grid_detected": inspection.grid_detected,
         "grid_spacing_pixels": list(inspection.grid_spacing_pixels),
         "large_grid_spacing_pixels": list(inspection.large_grid_spacing_pixels),
@@ -414,11 +444,15 @@ def inspection_as_dict(inspection: ImageInspection) -> dict[str, Any]:
         "orientation_margin": inspection.orientation_margin,
         "ocr_confidence": inspection.ocr_confidence,
         "explicit_leads": list(inspection.explicit_leads),
+        "explicit_lead_confidences": inspection.explicit_lead_confidences,
         "inferred_leads": list(inspection.inferred_leads),
+        "inferred_lead_confidences": inspection.inferred_lead_confidences,
         "calibration_pulse_count": inspection.calibration_pulse_count,
         "lead_durations_seconds": inspection.lead_durations,
         "lead_trace_confidences": inspection.lead_trace_confidences,
         "lead_missing_segments_seconds": inspection.lead_missing_segments,
         "lead_digitization_warnings": inspection.lead_digitization_warnings,
+        "rhythm_strips": list(inspection.rhythm_strips),
+        "rhythm_durations_seconds": inspection.rhythm_durations,
         "warnings": list(inspection.warnings),
     }
