@@ -21,6 +21,7 @@ from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
 from reportlab.lib.units import inch
 from reportlab.platypus import (
     Image as ReportImage,
+    KeepTogether,
     LongTable,
     PageBreak,
     Paragraph,
@@ -196,11 +197,26 @@ def _frame_table(
     return rows
 
 
+def _quality_label(score: Any) -> str:
+    try:
+        val = float(score)
+    except (TypeError, ValueError, OverflowError):
+        return "Not available"
+    if not math.isfinite(val):
+        return "Not available"
+    if val >= 0.75:
+        return "Good"
+    if val >= 0.50:
+        return "Moderate"
+    return "Poor"
+
+
 def build_pdf_report(
     report: Mapping[str, Any],
     waveform_png: bytes | None = None,
+    source_image_png: bytes | None = None,
 ) -> bytes:
-    """Render a multi-page PDF using only values present in the report payload."""
+    """Render a clean doctor-facing multi-page PDF using only values present in the report payload."""
     buffer = BytesIO()
     document = SimpleDocTemplate(
         buffer,
@@ -209,8 +225,8 @@ def build_pdf_report(
         leftMargin=0.55 * inch,
         topMargin=0.48 * inch,
         bottomMargin=0.62 * inch,
-        title="Quality-Aware ECG Research Report",
-        author="Quality-Aware ECG research dashboard",
+        title="Quality-Aware ECG Clinical Research Report",
+        author="Quality-Aware ECG dashboard",
     )
     styles = getSampleStyleSheet()
     styles.add(
@@ -218,11 +234,11 @@ def build_pdf_report(
             name="ResearchTitle",
             parent=styles["Title"],
             fontName="Helvetica-Bold",
-            fontSize=22,
-            leading=27,
+            fontSize=21,
+            leading=26,
             textColor=PALE,
             alignment=TA_LEFT,
-            spaceAfter=7,
+            spaceAfter=6,
         )
     )
     styles.add(
@@ -264,33 +280,53 @@ def build_pdf_report(
     record = record if isinstance(record, Mapping) else {}
     summary = report.get("summary_features", {})
     summary = summary if isinstance(summary, Mapping) else {}
+    availability = summary.get("measurement_availability", {})
+    availability = availability if isinstance(availability, Mapping) else {}
     metadata = record.get("metadata", {})
     metadata = metadata if isinstance(metadata, Mapping) else {}
     source_name = metadata.get("source", "Not available")
     record_id = report.get("record_id", record.get("id", record.get("name", "Not available")))
+    patient_id = _plain(metadata.get("patient_id"))
+    age_val = _plain(metadata.get("age"))
+    sex_val = _plain(metadata.get("sex"))
+    rec_date = _plain(metadata.get("recording_date"))
+
     story: list[Any] = [
-        _paragraph("Quality-Aware ECG", styles["ResearchTitle"]),
-        _paragraph("Research analysis report", styles["Section"]),
+        _paragraph("Quality-Aware 12-Lead ECG", styles["ResearchTitle"]),
+        _paragraph("Clinical research summary report", styles["Section"]),
         _paragraph(
-            "Research use only. This report is not a diagnosis, medical advice, "
-            "or a substitute for review by a qualified healthcare professional.",
+            "Research use only. This prototype is not clinically validated and does not "
+            "provide a confirmed diagnosis, risk percentage, or treatment prescription.",
             styles["ReportBody"],
         ),
         _table(
             [
-                ["Record ID", "Input source", "Duration", "Sampling rate", "Units"],
+                ["Record ID", "Patient ID", "Age / Sex", "Recording Date", "Input Source"],
                 [
                     record_id,
+                    patient_id,
+                    f"{age_val} / {sex_val}" if age_val != "Not available" or sex_val != "Not available" else "Not available",
+                    rec_date,
                     source_name,
+                ],
+            ],
+            widths=[1.35 * inch, 1.15 * inch, 1.2 * inch, 1.35 * inch, 1.75 * inch],
+        ),
+        Spacer(1, 5),
+        _table(
+            [
+                ["Signal Duration", "Sampling Rate", "Units", "Filename"],
+                [
                     _with_unit(record.get("duration_seconds"), "s"),
                     _with_unit(record.get("sampling_rate_hz"), "Hz"),
                     _plain(record.get("units")),
+                    _plain(metadata.get("filename", record.get("name"))),
                 ],
             ],
-            widths=[1.35 * inch, 1.45 * inch, 1.0 * inch, 1.1 * inch, 0.8 * inch],
+            widths=[1.4 * inch, 1.4 * inch, 1.1 * inch, 2.9 * inch],
         ),
-        Spacer(1, 8),
-        _paragraph("Main measurements", styles["Section"]),
+        Spacer(1, 6),
+        _paragraph("Extracted measurements", styles["Section"]),
     ]
     measurement_labels = (
         ("Heart rate", "heart_rate_bpm", "bpm"),
@@ -298,15 +334,20 @@ def build_pdf_report(
         ("QRS duration", "qrs_duration_ms", "ms"),
         ("QT interval", "qt_interval_ms", "ms"),
         ("QTc (Bazett)", "qtc_bazett_ms", "ms"),
+        ("RR interval", "rr_interval_ms", "ms"),
+        ("Cardiac axis", "cardiac_axis_deg", "deg"),
     )
+    measurement_rows = [["Measurement", "Value", "Availability / Reliability"]]
+    for label, key, unit in measurement_labels:
+        value_str = _with_unit(summary.get(key), unit)
+        avail_str = _plain(availability.get(key))
+        if avail_str == "Not available":
+            avail_str = "Available" if value_str != "Not available" else "Not available"
+        measurement_rows.append([label, value_str, avail_str])
     story.append(
         _table(
-            [["Measurement", "Value"]]
-            + [
-                [label, _with_unit(summary.get(key), unit)]
-                for label, key, unit in measurement_labels
-            ],
-            widths=[2.5 * inch, 2.8 * inch],
+            measurement_rows,
+            widths=[2.0 * inch, 1.8 * inch, 3.0 * inch],
         )
     )
     reliability_rows = report.get("record_reliability", [])
@@ -314,43 +355,49 @@ def build_pdf_report(
     if isinstance(reliability_rows, list) and reliability_rows and isinstance(reliability_rows[0], Mapping):
         overall_score = reliability_rows[0].get("record_reliability_score")
     score_text = _plain(overall_score)
-    score_display = f"{score_text} / 1.00" if score_text != "Not available" else "Not available"
+    quality_band = _quality_label(overall_score)
+    score_display = f"{quality_band} ({score_text} / 1.00)" if score_text != "Not available" else "Not available"
     story.extend(
         [
-            _paragraph("Overall signal reliability", styles["Section"]),
+            _paragraph("Overall signal quality", styles["Section"]),
             _paragraph(
-                f"{score_display}. This is a heuristic engineering "
-                "score, not a clinical measure.",
+                f"{score_display}. Signal reliability reflects technical waveform quality, "
+                "not cardiac disease risk.",
                 styles["ReportBody"],
             ),
         ]
     )
+    if source_image_png:
+        story.append(
+            KeepTogether(
+                [
+                    _paragraph("Original uploaded ECG image", styles["Section"]),
+                    ReportImage(BytesIO(source_image_png), width=7.0 * inch, height=3.2 * inch),
+                ]
+            )
+        )
     if waveform_png:
-        story.extend(
-            [
-                _paragraph("ECG waveform visualization", styles["Section"]),
-                ReportImage(BytesIO(waveform_png), width=7.3 * inch, height=4.2 * inch),
-                _paragraph(
-                    "Waveform plotted from the analyzed session signal in physical mV.",
-                    styles["ReportMuted"],
-                ),
-            ]
+        story.append(
+            KeepTogether(
+                [
+                    _paragraph("ECG waveform visualization", styles["Section"]),
+                    ReportImage(BytesIO(waveform_png), width=7.3 * inch, height=3.6 * inch),
+                    _paragraph(
+                        "Reconstructed 12-lead ECG waveform in physical mV.",
+                        styles["ReportMuted"],
+                    ),
+                ]
+            )
         )
 
     reconstruction = report.get("image_reconstruction")
     if isinstance(reconstruction, Mapping):
-        story.append(_paragraph("Image reconstruction details and warnings", styles["Section"]))
-        if reconstruction.get("digitization_method"):
-            story.append(
-                _paragraph(
-                    f"Digitization method: {reconstruction['digitization_method']}",
-                    styles["ReportBody"],
-                )
-            )
+        story.append(_paragraph("Image digitization status and warnings", styles["Section"]))
         rec_conf = _plain(reconstruction.get("reconstruction_confidence"))
         story.append(
             _paragraph(
-                f"Reconstruction evidence score: {rec_conf} | "
+                f"Layout: {_plain(reconstruction.get('detected_layout'))} | "
+                f"Reconstruction score: {rec_conf} | "
                 f"Calibration confirmed: {_plain(reconstruction.get('calibration_confirmed'))}",
                 styles["ReportBody"],
             )
@@ -363,125 +410,107 @@ def build_pdf_report(
         if not warnings and not reconstruction.get("reason"):
             story.append(_paragraph("No reconstruction warnings reported.", styles["ReportMuted"]))
 
-    story.extend(
-        [
-            PageBreak(),
-            _paragraph("Reliability detail", styles["ResearchTitle"]),
-            _paragraph("Lead-level reliability", styles["Section"]),
-            _table(
-                _frame_table(
-                    report.get("lead_reliability"),
-                    ("lead", "normalized_lead_reliability_score"),
-                ),
-                widths=[2.5 * inch, 2.8 * inch],
-            ),
-            _paragraph("Feature-level reliability", styles["Section"]),
-            _table(_frame_table(report.get("feature_reliability"))),
-            PageBreak(),
-            _paragraph("Saved model outputs", styles["ResearchTitle"]),
-        ]
-    )
-    outputs = report.get("saved_model_outputs", {})
-    if isinstance(outputs, Mapping):
-        for model_name, output in outputs.items():
-            if not isinstance(output, Mapping):
-                continue
-            scores = output.get("probabilities", [])
-            decisions = output.get("predictions", [])
-            thresholds = output.get("thresholds", {})
-            score_row = scores[0] if isinstance(scores, list) and scores and isinstance(scores[0], Mapping) else {}
-            decision_row = decisions[0] if isinstance(decisions, list) and decisions and isinstance(decisions[0], Mapping) else {}
-            thresholds = thresholds if isinstance(thresholds, Mapping) else {}
-            story.extend(
-                [
-                    _paragraph(model_name.replace("_", " ").title(), styles["Section"]),
-                    _table(
-                        [["Class", "Score", "Saved threshold", "Threshold positive"]]
-                        + [
-                            [
-                                class_name,
-                                _plain(score_row.get(class_name)),
-                                _plain(thresholds.get(class_name)),
-                                _plain(decision_row.get(class_name)),
-                            ]
-                            for class_name in output.get("class_names", [])
-                        ],
-                        widths=[1.5 * inch, 1.15 * inch, 1.45 * inch, 1.45 * inch],
-                    ),
-                    Spacer(1, 4),
-                ]
-            )
+    lead_table_rows = [["Lead", "Quality Label", "Reliability Score"]]
+    raw_lead_rows = report.get("lead_reliability")
+    if isinstance(raw_lead_rows, list) and raw_lead_rows:
+        for row in raw_lead_rows:
+            if isinstance(row, Mapping):
+                l_name = _plain(row.get("lead"))
+                l_score = row.get("normalized_lead_reliability_score")
+                lead_table_rows.append([l_name, _quality_label(l_score), _plain(l_score)])
+    else:
+        lead_table_rows.append(["Not available", "Not available", "Not available"])
 
     assessment = report.get("risk_assessment", {})
     assessment = assessment if isinstance(assessment, Mapping) else {}
+    category = str(assessment.get("category") or "Inconclusive")
+    patterns = assessment.get("detected_patterns", [])
+    has_patterns = isinstance(patterns, list) and len(patterns) > 0
+    if category == "Inconclusive":
+        clinical_status = "Inconclusive - insufficient signal quality"
+    elif has_patterns:
+        clinical_status = "Abnormality-related research flag detected"
+    elif category == "Moderate":
+        clinical_status = "Inconclusive - model disagreement observed"
+    else:
+        clinical_status = "No abnormality-related research flag detected"
+
+    review_text = (
+        "Recommended - arrange clinician review of the 12-lead ECG."
+        if assessment.get("medical_review_recommended", True)
+        else "Routine clinical correlation as indicated."
+    )
+
     story.extend(
         [
             PageBreak(),
-            _paragraph("Research assessment and guidance", styles["ResearchTitle"]),
+            _paragraph("Signal quality and lead reliability", styles["ResearchTitle"]),
+            _table(
+                lead_table_rows,
+                widths=[2.0 * inch, 2.2 * inch, 2.6 * inch],
+            ),
+            Spacer(1, 8),
+            _paragraph("Concise research findings", styles["Section"]),
             _paragraph(
-                f"Research workflow category: {_plain(assessment.get('category'))}. "
-                "These categories are not clinically validated risk levels.",
+                f"Research status: {clinical_status}. Workflow category: {_plain(category)}.",
                 styles["ReportBody"],
+            ),
+            _paragraph(
+                "Classification basis: research-only, not clinically validated risk levels.",
+                styles["ReportMuted"],
             ),
             _paragraph(assessment.get("decision_reason", "Not available"), styles["ReportBody"]),
+            _paragraph("Clinician review recommendation", styles["Section"]),
+            _paragraph(review_text, styles["ReportBody"]),
             _paragraph(
-                f"Follow-up guidance: {_plain(assessment.get('follow_up_guidance'))}",
+                f"Guidance: {_plain(assessment.get('follow_up_guidance'))}",
                 styles["ReportBody"],
             ),
-            _paragraph("Supporting model evidence", styles["Section"]),
+        ]
+    )
+    if has_patterns:
+        story.append(_paragraph("Relevant research abnormality categories", styles["Section"]))
+        for pattern in patterns:
+            if isinstance(pattern, Mapping):
+                story.append(
+                    _paragraph(
+                        f"- {pattern.get('title', 'Pattern')} "
+                        f"({pattern.get('supporting_model_count', 0)} of {pattern.get('valid_model_count', 0)} models): "
+                        f"{pattern.get('may_indicate', '')}",
+                        styles["ReportBody"],
+                    )
+                )
+
+    story.extend(
+        [
+            PageBreak(),
+            _paragraph("Saved model agreement and limitations", styles["ResearchTitle"]),
+            _paragraph("Model evidence summary", styles["Section"]),
             _table(
                 _frame_table(
                     assessment.get("model_evidence"),
                     ("model", "class_code", "score", "saved_threshold", "status"),
                 )
             ),
-        ]
-    )
-    patterns = assessment.get("detected_patterns", [])
-    if isinstance(patterns, list) and patterns:
-        story.append(_paragraph("Possible ECG patterns", styles["Section"]))
-        for pattern in patterns:
-            if isinstance(pattern, Mapping):
-                story.append(
-                    _paragraph(
-                        f"{pattern.get('title', 'Pattern')}: {pattern.get('may_indicate', '')} "
-                        f"Next step: {pattern.get('next_step', '')}",
-                        styles["ReportBody"],
-                    )
-                )
-    normal_guidance = assessment.get("normal_class_guidance")
-    if isinstance(normal_guidance, Mapping):
-        story.extend(
-            [
-                _paragraph(normal_guidance.get("title", "NORM model output"), styles["Section"]),
-                _paragraph(
-                    f"{normal_guidance.get('may_indicate', '')} "
-                    f"Follow-up: {normal_guidance.get('next_step', '')}",
-                    styles["ReportBody"],
-                ),
-            ]
-        )
-    story.extend(
-        [
             _paragraph("Emergency warning", styles["Section"]),
             _paragraph(
                 "Severe symptoms such as chest pain, severe breathlessness, or fainting "
                 "require immediate emergency medical attention. Do not wait for or rely "
-                "on an ECG model output.",
+                "on an automated ECG output.",
                 styles["ReportBody"],
             ),
-            _paragraph("Limitations", styles["Section"]),
+            _paragraph("Limitations and research disclaimer", styles["Section"]),
             _paragraph(
                 report.get(
                     "interpretation_note",
-                    "Model scores are uncalibrated research outputs. Automated ECG "
-                    "analysis does not establish a diagnosis or treatment decision.",
+                    "This system is a non-validated research prototype. Automated outputs "
+                    "are not diagnoses, disease risk probabilities, or treatment prescriptions.",
                 ),
                 styles["ReportMuted"],
             ),
             _paragraph(
-                "All values are copied from the current session analysis and saved model "
-                "outputs. Missing numerical values are shown as Not available.",
+                "All measurements and model scores are copied from actual session outputs. "
+                "Unavailable values are reported as Not available.",
                 styles["ReportMuted"],
             ),
         ]
@@ -570,6 +599,8 @@ def build_png_summary(report: Mapping[str, Any]) -> bytes:
         f"QRS duration: {_with_unit(summary.get('qrs_duration_ms'), 'ms')}",
         f"QT interval: {_with_unit(summary.get('qt_interval_ms'), 'ms')}",
         f"QTc (Bazett): {_with_unit(summary.get('qtc_bazett_ms'), 'ms')}",
+        f"RR interval: {_with_unit(summary.get('rr_interval_ms'), 'ms')}",
+        f"Cardiac axis: {_with_unit(summary.get('cardiac_axis_deg'), 'deg')}",
     ]
     reliability_rows = report.get("record_reliability", [])
     score = None

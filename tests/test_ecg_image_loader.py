@@ -6,6 +6,7 @@ from io import BytesIO
 from pathlib import Path
 import unittest
 
+import cv2
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 from reportlab.pdfgen import canvas
@@ -15,6 +16,7 @@ from deployment.predict import ECGModelBundle
 from streamlit.testing.v1 import AppTest
 from ui.ecg_image_loader import (
     ECGImagePage,
+    crop_ecg_image,
     detect_grid_lines,
     identify_leads_from_text,
     inspect_ecg_image_page,
@@ -24,9 +26,16 @@ from ui.ecg_image_loader import (
     validate_reconstructed_signal,
 )
 from ui.ecg_image_processing import (
+    LeadRegion,
+    OCRSpan,
+    PulseDetection,
+    _assign_layout_regions,
+    _estimate_and_deskew,
+    _explicit_lead_hits,
     correct_document_perspective,
     detect_calibration_pulses,
     detect_ecg_grid,
+    digitize_lead_region,
 )
 
 
@@ -443,6 +452,417 @@ class ECGImageDocumentTests(unittest.TestCase):
         self.assertFalse(app.exception, [item.message for item in app.exception])
         subheaders = [item.value for item in app.subheader]
         self.assertIn("Reconstruction quality", subheaders)
+        self.assertEqual(
+            set(processing.diagnostic_images),
+            {
+                "corrected",
+                "ocr_preprocessed",
+                "grid_overlay",
+                "calibration_pulses",
+                "lead_regions",
+                "waveform_overlay",
+            },
+        )
+
+    def test_manual_rotation_and_crop_process_rotated_image_cleanly(self) -> None:
+        base_img = _synthetic_ecg_image(width=2700)
+        # Pad dark border + rotate 90 degrees CCW so 90 degrees CW recovers upright orientation.
+        bordered = Image.new("RGB", (3100, 1800), (35, 35, 35))
+        bordered.paste(base_img, (200, 180))
+        sideways = bordered.rotate(90, expand=True)
+
+        cropped = crop_ecg_image(
+            sideways,
+            left_pct=6,
+            top_pct=5,
+            right_pct=6,
+            bottom_pct=5,
+        )
+        processing = process_ecg_image_page(
+            ECGImagePage(image=cropped, page_number=1, embedded_text=""),
+            manual_rotation_degrees=90,
+        )
+
+        self.assertTrue(processing.inspection.orientation_confirmed)
+        self.assertEqual(processing.inspection.orientation_degrees, 90)
+        self.assertTrue(processing.inspection.grid_detected)
+        self.assertTrue(processing.inspection.calibration_confirmed)
+        self.assertGreaterEqual(len(processing.inspection.explicit_leads), 10)
+
+    def test_baseline_connected_pulses_detected_without_qrs_false_positives(self) -> None:
+        px_per_mm = 4
+        width, height = 1600, 1200
+        image = Image.new("RGB", (width, height), (255, 250, 250))
+        draw = ImageDraw.Draw(image)
+        _draw_grid(draw, width, height, px_per_mm)
+        for row in range(6):
+            by = 180 + row * 165
+            # Pulse wired straight into baseline and ECG waveform without any gap!
+            pts = [
+                (110, by),
+                (140, by),
+                (140, by - 40),
+                (160, by - 40),
+                (160, by),
+                (210, by),
+            ]
+            xs = np.arange(210, 1450)
+            ys = by - np.round(_ecg_wave(xs - 210, 40.0)).astype(int)
+            pts.extend(zip(xs.tolist(), ys.tolist()))
+            draw.line(pts, fill=(0, 0, 0), width=2)
+
+        bgr = np.asarray(image)[:, :, ::-1].copy()
+        pulses = detect_calibration_pulses(bgr, float(px_per_mm))
+
+        self.assertGreaterEqual(len(pulses), 6)
+        self.assertTrue(all(pulse.x < 200 for pulse in pulses))
+
+    def test_shadow_gradient_without_grid_does_not_report_high_confidence(self) -> None:
+        h, w = 800, 1000
+        yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
+        bg = np.clip(235.0 - 90.0 * (xx / w) - 30.0 * (yy / h), 60, 255).astype(np.uint8)
+        bgr = np.dstack([bg, bg, bg])
+        grid = detect_ecg_grid(bgr)
+
+        self.assertFalse(grid.detected)
+        self.assertLess(grid.confidence, 0.45)
+        self.assertIsNotNone(grid.failure_reason)
+
+    def test_high_resolution_grid_spacing_above_12px_is_detected(self) -> None:
+        width, height = 1600, 1200
+        image = Image.new("RGB", (width, height), (255, 250, 250))
+        draw = ImageDraw.Draw(image)
+        _draw_grid(draw, width, height, px_per_mm=15)
+        bgr = np.asarray(image)[:, :, ::-1].copy()
+        grid = detect_ecg_grid(bgr)
+
+        self.assertTrue(grid.detected)
+        self.assertIsNotNone(grid.pixels_per_mm)
+        self.assertAlmostEqual(grid.pixels_per_mm, 15.0, delta=1.5)
+
+    def test_weak_evidence_keeps_layout_unconfirmed_and_no_inferred_leads(self) -> None:
+        width, height = 1400, 1000
+        image = Image.new("RGB", (width, height), (255, 250, 250))
+        draw = ImageDraw.Draw(image)
+        _draw_grid(draw, width, height, px_per_mm=4)
+        font = _load_font(22)
+        draw.text((220, 280), "aVR", font=font, fill=(0, 0, 0))
+        draw.text((220, 440), "aVL", font=font, fill=(0, 0, 0))
+        processing = process_ecg_image_page(
+            ECGImagePage(image=image, page_number=1, embedded_text="")
+        )
+
+        self.assertEqual(processing.inspection.detected_layout, "unconfirmed")
+        self.assertEqual(processing.inspection.inferred_leads, ())
+        self.assertIsNone(processing.reconstruction.signal)
+
+    def test_crop_orientation_and_diagnostic_expander_in_apptest(self) -> None:
+        short_image = _synthetic_ecg_image(width=1520)
+        processing = process_ecg_image_page(
+            ECGImagePage(image=short_image, page_number=1, embedded_text="")
+        )
+
+        def script(proc_obj):
+            import streamlit as st
+            from ui.dashboard import _render_image_processing_results
+
+            _render_image_processing_results(
+                proc_obj,
+                digest="fedcba9876543210",
+                page_number=1,
+                original_image=proc_obj.enhanced_image,
+            )
+
+        app = AppTest.from_function(script, args=(processing,), default_timeout=60)
+        app.run()
+        self.assertFalse(app.exception, [item.message for item in app.exception])
+        expanders = [exp for exp in app.expander if "Diagnostic view" in exp.label]
+        self.assertEqual(len(expanders), 1)
+
+    def test_app_upload_orientation_crop_confirm_and_diagnostics_apptest(self) -> None:
+        short_image = _synthetic_ecg_image(width=1520)
+        buf = BytesIO()
+        short_image.save(buf, format="PNG")
+        app_path = Path(__file__).resolve().parents[1] / "app.py"
+
+        app = AppTest.from_file(str(app_path), default_timeout=90).run()
+        self.assertFalse(app.exception, [item.message for item in app.exception])
+        self.assertEqual(
+            app.sidebar.radio(key="dashboard_navigation").value,
+            "Dashboard",
+        )
+        self.assertIn("UPLOAD ECG", [h.value for h in app.subheader])
+
+        # Uploading opens orientation & crop preview on Dashboard before analysis runs.
+        app.file_uploader[0].upload("short_5s.png", buf.getvalue(), "image/png").run()
+        self.assertFalse(app.exception, [item.message for item in app.exception])
+        self.assertNotIn("ecg_image_processing", app.session_state)
+
+        # Rotate manually to 90° and click Analyze ECG -> incomplete 5s image runs pipeline & reports clear error.
+        rot_control = next(
+            ctrl for ctrl in app.get("segmented_control") if "Image orientation" in ctrl.label
+        )
+        rot_control.set_value("90°").run()
+        self.assertFalse(app.exception, [item.message for item in app.exception])
+
+        analyze_btn = app.button(key="run_ecg_analysis")
+        analyze_btn.click().run()
+        self.assertFalse(app.exception, [item.message for item in app.exception])
+        proc_rot = app.session_state["ecg_image_processing"]
+        self.assertEqual(proc_rot.inspection.orientation_degrees, 90)
+        self.assertTrue(proc_rot.inspection.orientation_confirmed)
+        self.assertIsNone(app.session_state["ecg_analysis"])
+        self.assertTrue(any(app.error))
+
+        # Reset to 0°, re-run Analyze ECG, and inspect Signal Quality & Clinical Summary for incomplete ECG.
+        rot_control = next(
+            ctrl for ctrl in app.get("segmented_control") if "Image orientation" in ctrl.label
+        )
+        rot_control.set_value("0°").run()
+        app.button(key="run_ecg_analysis").click().run()
+        self.assertFalse(app.exception, [item.message for item in app.exception])
+        proc = app.session_state["ecg_image_processing"]
+        self.assertEqual(proc.inspection.orientation_degrees, 0)
+        self.assertTrue(proc.inspection.orientation_confirmed)
+
+        app.sidebar.radio(key="dashboard_navigation").set_value("Signal Quality").run()
+        self.assertFalse(app.exception, [item.message for item in app.exception])
+        self.assertIn("Incomplete", [m.value for m in app.metric])
+
+        app.sidebar.radio(key="dashboard_navigation").set_value("Clinical Summary").run()
+        self.assertFalse(app.exception, [item.message for item in app.exception])
+        self.assertTrue(any(app.warning))
+
+    def test_doctor_workflow_npz_analysis_all_pages_and_dev_mode_apptest(self) -> None:
+        t = np.arange(5000, dtype=np.float32) / 500.0
+        beat = np.exp(-((t % 0.8 - 0.20) / 0.025) ** 2) * 1.1
+        signal = np.stack([beat * (0.6 + 0.05 * idx) for idx in range(12)], axis=1).astype(np.float32)
+        npz_buf = BytesIO()
+        np.savez(
+            npz_buf,
+            raw_signal=signal,
+            fs=np.asarray(500),
+            lead_names=np.asarray(MODEL_LEADS),
+            units=np.asarray(["mV"] * 12),
+        )
+
+        app_path = Path(__file__).resolve().parents[1] / "app.py"
+        app = AppTest.from_file(str(app_path), default_timeout=90).run()
+        self.assertFalse(app.exception, [item.message for item in app.exception])
+
+        # Default doctor sidebar hides Research Tools / Model Evaluation.
+        nav_options = list(app.sidebar.radio(key="dashboard_navigation").options)
+        self.assertEqual(
+            nav_options,
+            ["Dashboard", "ECG Analysis", "Signal Quality", "Clinical Summary", "Reports"],
+        )
+
+        # Upload 10s NPZ on Dashboard and click Analyze ECG.
+        app.file_uploader[0].upload("synthetic_10s.npz", npz_buf.getvalue(), "application/octet-stream").run()
+        self.assertFalse(app.exception, [item.message for item in app.exception])
+        app.button(key="run_ecg_analysis").click().run()
+        self.assertFalse(app.exception, [item.message for item in app.exception])
+        self.assertFalse(app.error, [err.value for err in app.error])
+        self.assertIsNotNone(app.session_state["ecg_analysis"])
+
+        # ECG Analysis shows all 7 measurements including RR interval and Cardiac axis.
+        app.sidebar.radio(key="dashboard_navigation").set_value("ECG Analysis").run()
+        self.assertFalse(app.exception, [item.message for item in app.exception])
+        metric_labels = [m.label for m in app.metric]
+        for expected in ("Heart rate", "RR interval", "PR interval", "QRS duration", "QT interval", "QTc · Bazett", "Cardiac axis"):
+            self.assertIn(expected, metric_labels)
+
+        # Signal Quality shows simple quality band label.
+        app.sidebar.radio(key="dashboard_navigation").set_value("Signal Quality").run()
+        self.assertFalse(app.exception, [item.message for item in app.exception])
+        quality_values = [m.value for m in app.metric]
+        self.assertTrue(any(v in {"Good", "Moderate", "Poor"} for v in quality_values), quality_values)
+
+        # Clinical Summary runs cleanly.
+        app.sidebar.radio(key="dashboard_navigation").set_value("Clinical Summary").run()
+        self.assertFalse(app.exception, [item.message for item in app.exception])
+
+        # Reports renders PDF, PNG, and JSON export buttons.
+        app.sidebar.radio(key="dashboard_navigation").set_value("Reports").run()
+        self.assertFalse(app.exception, [item.message for item in app.exception])
+        download_keys = {btn.key for btn in app.get("download_button")}
+        self.assertTrue(
+            {"download_research_report_pdf", "download_research_report_png", "download_research_report"}.issubset(
+                download_keys
+            ),
+            download_keys,
+        )
+
+        # Developer / research mode reveals Research Tools and Model Evaluation.
+        app.sidebar.toggle(key="developer_research_mode").set_value(True).run()
+        self.assertFalse(app.exception, [item.message for item in app.exception])
+        dev_options = list(app.sidebar.radio(key="dashboard_navigation").options)
+        self.assertIn("Research Tools", dev_options)
+        self.assertIn("Model Evaluation", dev_options)
+        app.sidebar.radio(key="dashboard_navigation").set_value("Research Tools").run()
+        self.assertFalse(app.exception, [item.message for item in app.exception])
+        app.sidebar.radio(key="dashboard_navigation").set_value("Model Evaluation").run()
+        self.assertFalse(app.exception, [item.message for item in app.exception])
+
+    def test_faded_discolored_paper_grid_and_1mv_gain_ocr(self) -> None:
+        width, height = 1600, 1200
+        # Simulate aged yellowish thermal paper with very faint minor grid and 10mm/1mV gain text.
+        image = Image.new("RGB", (width, height), (242, 232, 206))
+        draw = ImageDraw.Draw(image)
+        for x in range(0, width, 5):
+            color = (205, 165, 145) if (x % 25 == 0) else (232, 218, 192)
+            draw.line([(x, 0), (x, height - 1)], fill=color, width=1)
+        for y in range(0, height, 5):
+            color = (205, 165, 145) if (y % 25 == 0) else (232, 218, 192)
+            draw.line([(0, y), (width - 1, y)], fill=color, width=1)
+        font = _load_font(22)
+        draw.text((120, height - 70), "25mm/s  10mm/1mV", font=font, fill=(25, 25, 25))
+        processing = process_ecg_image_page(
+            ECGImagePage(image=image, page_number=1, embedded_text=""),
+            manual_rotation_degrees=0,
+        )
+
+        self.assertTrue(processing.inspection.grid_detected)
+        self.assertIsNotNone(processing.inspection.pixels_per_mm)
+        self.assertAlmostEqual(processing.inspection.pixels_per_mm, 5.0, delta=0.8)
+        self.assertEqual(processing.inspection.paper_speed_mm_s, 25.0)
+        self.assertEqual(processing.inspection.gain_mm_per_mv, 10.0)
+        self.assertTrue(processing.inspection.calibration_confirmed)
+
+    def test_tilted_perspective_distortion_deskew_and_grid_recovery(self) -> None:
+        sheet = cv2.cvtColor(
+            np.asarray(_synthetic_ecg_image(width=1520, height=1440), dtype=np.uint8),
+            cv2.COLOR_RGB2BGR,
+        )
+        h, w = sheet.shape[:2]
+        canvas_h, canvas_w = 1760, 1860
+        src = np.asarray([[0, 0], [w - 1, 0], [w - 1, h - 1], [0, h - 1]], dtype=np.float32)
+        # Apply realistic trapezoidal perspective keystone + ~2.5 deg camera rotation.
+        dst = np.asarray(
+            [[210, 140], [1630, 195], [1710, 1590], [120, 1540]],
+            dtype=np.float32,
+        )
+        matrix = cv2.getPerspectiveTransform(src, dst)
+        warped_photo = cv2.warpPerspective(
+            sheet,
+            matrix,
+            (canvas_w, canvas_h),
+            borderMode=cv2.BORDER_CONSTANT,
+            borderValue=(48, 52, 58),
+        )
+        rectified, corrected = correct_document_perspective(warped_photo)
+        self.assertTrue(corrected)
+        deskewed, _ = _estimate_and_deskew(rectified)
+        grid = detect_ecg_grid(deskewed)
+        self.assertTrue(grid.detected, grid.failure_reason)
+        self.assertIsNotNone(grid.pixels_per_mm)
+        pulses = detect_calibration_pulses(deskewed, grid.pixels_per_mm)
+        self.assertGreaterEqual(len(pulses), 4)
+
+    def test_uneven_lighting_shadow_blur_and_folded_paper_waveform_continuity(self) -> None:
+        rgb = np.asarray(_synthetic_ecg_image(width=1520, height=1440), dtype=np.float32)
+        bgr = rgb[:, :, ::-1]
+        yy, xx = np.mgrid[0 : bgr.shape[0], 0 : bgr.shape[1]]
+        # Strong uneven shadow gradient (bright left -> 55% darker right) + vertical fold crease.
+        illumination = 1.0 - 0.55 * (xx / bgr.shape[1]) - 0.12 * (yy / bgr.shape[0])
+        fold_crease = np.exp(-((xx - bgr.shape[1] * 0.52) / 5.0) ** 2) * 28.0
+        rng = np.random.default_rng(42)
+        noisy = np.clip(
+            bgr * illumination[..., None] - fold_crease[..., None] + rng.normal(0.0, 3.5, bgr.shape),
+            0,
+            255,
+        ).astype(np.uint8)
+        blurry_photo = cv2.GaussianBlur(noisy, (3, 3), 0.7)
+
+        grid = detect_ecg_grid(blurry_photo)
+        self.assertTrue(grid.detected, grid.failure_reason)
+        self.assertIsNotNone(grid.pixels_per_mm)
+        self.assertAlmostEqual(grid.pixels_per_mm, 4.0, delta=0.6)
+
+        pulses = detect_calibration_pulses(blurry_photo, grid.pixels_per_mm)
+        self.assertGreaterEqual(len(pulses), 5)
+
+        # Verify dark trace in shadowed right column (x > 850) digitizes cleanly without false gaps.
+        shadow_region = LeadRegion(
+            lead="V1",
+            label_source="OCR",
+            label_confidence=0.95,
+            row_index=0,
+            x_start=850,
+            x_end=1410,
+            y_start=150,
+            y_end=290,
+            baseline_y=220.0,
+            duration_seconds=(1410 - 850) / (grid.pixels_per_mm * 25.0),
+        )
+        res = digitize_lead_region(
+            blurry_photo,
+            shadow_region,
+            pixels_per_mm=grid.pixels_per_mm,
+            paper_speed_mm_s=25.0,
+            gain_mm_per_mv=10.0,
+            baseline_y=220.0,
+        )
+        self.assertIsNotNone(res.signal_mv)
+        self.assertGreaterEqual(res.pixel_coverage, 0.88)
+
+    def test_ocr_uncertainty_and_alias_confidence_stays_strict(self) -> None:
+        # Ambiguous tokens ("av1", "il", "vl", or low-confidence text) must never reach >= 0.75 confidence.
+        spans = [
+            OCRSpan(text="av1", confidence=0.92, box=(120.0, 400.0, 170.0, 430.0), source="label-column-limb"),
+            OCRSpan(text="il", confidence=0.95, box=(120.0, 250.0, 160.0, 280.0), source="label-column-limb"),
+            OCRSpan(text="vl", confidence=0.90, box=(120.0, 520.0, 165.0, 550.0), source="label-column-limb"),
+            OCRSpan(text="V3", confidence=0.62, box=(760.0, 400.0, 800.0, 430.0), source="label-column-chest"),
+        ]
+        hits = _explicit_lead_hits(spans, width=1600, height=1200)
+        conf_by_lead = {lead: conf for lead, conf, _, _ in hits}
+        self.assertLess(conf_by_lead.get("AVL", 0.0), 0.75)
+        self.assertLess(conf_by_lead.get("II", 0.0), 0.75)
+        self.assertNotIn("V3", [lead for lead, conf, _, src in hits if src != "ambiguous-layout-anchor" and conf >= 0.72])
+
+    def test_unsupported_scrambled_and_2x6_layouts_stay_unconfirmed(self) -> None:
+        width, height = 1600, 1000
+        image = Image.new("RGB", (width, height), (255, 250, 250))
+        draw = ImageDraw.Draw(image)
+        _draw_grid(draw, width, height, px_per_mm=4)
+        font = _load_font(20)
+        # Unsupported scrambled 3x4 geometry (chest leads where limb leads belong and vice versa).
+        scrambled_cols = (
+            ("V5", "V6", "V1"),
+            ("V2", "V3", "V4"),
+            ("aVR", "Lead I", "aVF"),
+            ("Lead III", "aVL", "Lead II"),
+        )
+        col_step = width / 4.0
+        for row in range(3):
+            by = 220 + row * 220
+            draw.line([(100, by), (100, by - 40), (120, by - 40), (120, by)], fill=(0, 0, 0), width=2)
+            for c_idx, col_leads in enumerate(scrambled_cols):
+                lx = int(c_idx * col_step) + (145 if c_idx == 0 else 35)
+                draw.text((lx, by - 36), col_leads[row], font=font, fill=(0, 0, 0))
+                sx = lx + 75
+                ex = int((c_idx + 1) * col_step) - 10 if c_idx < 3 else int(width * 0.94) - 10
+                if ex > sx:
+                    xs = np.arange(sx, ex + 1)
+                    ys = by - np.round(_ecg_wave(xs - sx, 36.0)).astype(int)
+                    draw.line(list(zip(xs.tolist(), ys.tolist())), fill=(0, 0, 0), width=2)
+        draw.text((110, height - 60), "25 mm/s   10 mm/mV", font=font, fill=(0, 0, 0))
+
+        processing = process_ecg_image_page(
+            ECGImagePage(image=image, page_number=1, embedded_text=""),
+            manual_rotation_degrees=0,
+        )
+        self.assertEqual(processing.inspection.detected_layout, "unconfirmed")
+        self.assertIsNone(processing.reconstruction.signal)
+
+        # Also check 2-row x 6-column arrangement cannot be forced into 3x4 or 6x2.
+        row_anchors_2x6 = [
+            PulseDetection(x=100, y=200, width=20, height=40, confidence=0.95),
+            PulseDetection(x=100, y=500, width=20, height=40, confidence=0.95),
+        ]
+        layout_2x6, regs_2x6, _, _, _ = _assign_layout_regions([], row_anchors_2x6, width, height, 4.0, 25.0)
+        self.assertEqual(layout_2x6, "unconfirmed")
+        self.assertEqual(regs_2x6, [])
 
 
 if __name__ == "__main__":

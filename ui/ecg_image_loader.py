@@ -13,7 +13,7 @@ from PIL import Image, ImageOps, UnidentifiedImageError
 import pypdfium2 as pdfium
 
 from deployment.inference_pipeline import MODEL_LEADS, validate_ecg_signal
-from ui.ecg_image_processing import ImageProcessingResult, analyze_ecg_image
+from ui.ecg_image_processing import ImageProcessingResult, analyze_ecg_image, crop_ecg_image
 
 
 @dataclass(frozen=True)
@@ -69,6 +69,10 @@ class ImageInspection:
     inferred_lead_confidences: dict[str, float] = field(default_factory=dict)
     rhythm_strips: tuple[str, ...] = ()
     rhythm_durations: dict[str, float] = field(default_factory=dict)
+    orientation_confirmed: bool = False
+    deskew_degrees: float = 0.0
+    candidate_pulse_count: int = 0
+    grid_failure_reason: str | None = None
 
 
 @dataclass(frozen=True)
@@ -101,6 +105,7 @@ class ECGImagePageProcessing:
     inspection: ImageInspection
     reconstruction: ReconstructionResult
     enhanced_image: Image.Image
+    diagnostic_images: dict[str, Image.Image] = field(default_factory=dict)
 
 
 _PDF_CALIBRATION_SPEED = re.compile(
@@ -141,7 +146,7 @@ def load_ecg_image_document(contents: bytes, filename: str) -> ECGImageDocument:
                 page = document[index]
                 text_page = page.get_textpage()
                 embedded_text = text_page.get_text_range()
-                image = page.render(scale=1.5).to_pil().convert("RGB")
+                image = page.render(scale=2.0).to_pil().convert("RGB")
                 pages.append(
                     ECGImagePage(
                         image=image,
@@ -225,9 +230,19 @@ def _repeated_line_spacing(candidates: np.ndarray) -> list[int]:
     return [spacing] if int(consistent.sum()) >= 2 else []
 
 
-def inspect_ecg_image_page(page: ECGImagePage) -> ImageInspection:
+def inspect_ecg_image_page(
+    page: ECGImagePage,
+    *,
+    manual_rotation_degrees: int | None = None,
+) -> ImageInspection:
     """Inspect rotation, OCR, ECG grid, calibration marks, and lead regions."""
-    return _inspection_from_result(analyze_ecg_image(page.image, page.embedded_text))
+    return _inspection_from_result(
+        analyze_ecg_image(
+            page.image,
+            page.embedded_text,
+            manual_rotation_degrees=manual_rotation_degrees,
+        )
+    )
 
 
 def _inspection_from_result(result: ImageProcessingResult) -> ImageInspection:
@@ -264,10 +279,7 @@ def _inspection_from_result(result: ImageProcessingResult) -> ImageInspection:
             result.grid.large_horizontal_px,
             result.grid.large_vertical_px,
         ),
-        grid_confidence=min(
-            result.grid.horizontal_confidence,
-            result.grid.vertical_confidence,
-        ),
+        grid_confidence=float(result.grid.confidence),
         grid_distortion_fraction=result.grid.distortion_fraction,
         calibration_pulse_count=len(result.calibration_pulses),
         lead_durations=dict(result.lead_durations),
@@ -281,12 +293,24 @@ def _inspection_from_result(result: ImageProcessingResult) -> ImageInspection:
         inferred_lead_confidences=dict(result.inferred_lead_confidences or {}),
         rhythm_strips=tuple(result.rhythm_strips),
         rhythm_durations=dict(result.rhythm_durations or {}),
+        orientation_confirmed=result.orientation_confirmed,
+        deskew_degrees=result.deskew_degrees,
+        candidate_pulse_count=len(result.candidate_pulses),
+        grid_failure_reason=result.grid.failure_reason,
     )
 
 
-def process_ecg_image_page(page: ECGImagePage) -> ECGImagePageProcessing:
+def process_ecg_image_page(
+    page: ECGImagePage,
+    *,
+    manual_rotation_degrees: int | None = None,
+) -> ECGImagePageProcessing:
     """Analyze one page once and validate any complete signal before inference."""
-    result = analyze_ecg_image(page.image, page.embedded_text)
+    result = analyze_ecg_image(
+        page.image,
+        page.embedded_text,
+        manual_rotation_degrees=manual_rotation_degrees,
+    )
     inspection = _inspection_from_result(result)
     confidence_values = (
         result.ocr_confidence,
@@ -351,7 +375,12 @@ def process_ecg_image_page(page: ECGImagePage) -> ECGImagePageProcessing:
                 "untraced waveform gaps remain in leads " + ", ".join(missing_leads)
             )
         if not inspection.grid_detected:
-            reasons.append("ECG grid spacing was not established")
+            grid_msg = (
+                f"ECG grid periodicity was not confirmed ({inspection.grid_failure_reason})"
+                if inspection.grid_failure_reason
+                else "ECG grid spacing was not established"
+            )
+            reasons.append(grid_msg)
         if not inspection.calibration_confirmed:
             reasons.append("paper speed and gain were not confirmed as 25 mm/s and 10 mm/mV")
         elif inspection.calibration_pulse_count < 3:
@@ -390,12 +419,19 @@ def process_ecg_image_page(page: ECGImagePage) -> ECGImagePageProcessing:
         inspection=inspection,
         reconstruction=reconstruction,
         enhanced_image=result.enhanced_image,
+        diagnostic_images=dict(result.diagnostic_images or {}),
     )
 
 
-def reconstruct_ecg_image(page: ECGImagePage) -> ReconstructionResult:
+def reconstruct_ecg_image(
+    page: ECGImagePage,
+    *,
+    manual_rotation_degrees: int | None = None,
+) -> ReconstructionResult:
     """Return partial traces and a signal only when the full contract is validated."""
-    return process_ecg_image_page(page).reconstruction
+    return process_ecg_image_page(
+        page, manual_rotation_degrees=manual_rotation_degrees
+    ).reconstruction
 
 
 def validate_reconstructed_signal(
@@ -440,14 +476,18 @@ def inspection_as_dict(inspection: ImageInspection) -> dict[str, Any]:
         "grid_confidence": inspection.grid_confidence,
         "grid_distortion_fraction": inspection.grid_distortion_fraction,
         "orientation_degrees": inspection.orientation_degrees,
+        "orientation_confirmed": inspection.orientation_confirmed,
         "orientation_score": inspection.orientation_score,
         "orientation_margin": inspection.orientation_margin,
+        "deskew_degrees": inspection.deskew_degrees,
         "ocr_confidence": inspection.ocr_confidence,
         "explicit_leads": list(inspection.explicit_leads),
         "explicit_lead_confidences": inspection.explicit_lead_confidences,
         "inferred_leads": list(inspection.inferred_leads),
         "inferred_lead_confidences": inspection.inferred_lead_confidences,
         "calibration_pulse_count": inspection.calibration_pulse_count,
+        "candidate_pulse_count": inspection.candidate_pulse_count,
+        "grid_failure_reason": inspection.grid_failure_reason,
         "lead_durations_seconds": inspection.lead_durations,
         "lead_trace_confidences": inspection.lead_trace_confidences,
         "lead_missing_segments_seconds": inspection.lead_missing_segments,
