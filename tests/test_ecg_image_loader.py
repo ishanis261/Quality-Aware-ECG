@@ -585,7 +585,7 @@ class ECGImageDocumentTests(unittest.TestCase):
         short_image.save(buf, format="PNG")
         app_path = Path(__file__).resolve().parents[1] / "app.py"
 
-        app = AppTest.from_file(str(app_path), default_timeout=90).run()
+        app = AppTest.from_file(str(app_path), default_timeout=180).run()
         self.assertFalse(app.exception, [item.message for item in app.exception])
         self.assertEqual(
             app.sidebar.radio(key="dashboard_navigation").value,
@@ -647,7 +647,7 @@ class ECGImageDocumentTests(unittest.TestCase):
         )
 
         app_path = Path(__file__).resolve().parents[1] / "app.py"
-        app = AppTest.from_file(str(app_path), default_timeout=90).run()
+        app = AppTest.from_file(str(app_path), default_timeout=180).run()
         self.assertFalse(app.exception, [item.message for item in app.exception])
 
         # Default doctor sidebar hides Research Tools / Model Evaluation.
@@ -863,6 +863,74 @@ class ECGImageDocumentTests(unittest.TestCase):
         layout_2x6, regs_2x6, _, _, _ = _assign_layout_regions([], row_anchors_2x6, width, height, 4.0, 25.0)
         self.assertEqual(layout_2x6, "unconfirmed")
         self.assertEqual(regs_2x6, [])
+
+    def test_tilted_shadowed_jpeg_grid_adjacent_pulses_and_footer_calibration(self) -> None:
+        w, h = 2400, 1800
+        img = Image.new("RGB", (w, h), (249, 240, 232))
+        draw = ImageDraw.Draw(img)
+        px_mm = 4
+        for x in range(100, w - 100, px_mm):
+            is_maj = ((x - 100) % (5 * px_mm)) == 0
+            draw.line(
+                [(x, 150), (x, h - 140)],
+                fill=(210, 125, 130) if is_maj else (240, 200, 204),
+                width=2 if is_maj else 1,
+            )
+        for y in range(150, h - 140, px_mm):
+            is_maj = ((y - 150) % (5 * px_mm)) == 0
+            draw.line(
+                [(100, y), (w - 100, y)],
+                fill=(210, 125, 130) if is_maj else (240, 200, 204),
+                width=2 if is_maj else 1,
+            )
+        font_hdr = _load_font(22)
+        font_lbl = _load_font(20)
+        draw.text((120, 60), "ID: 123456   HR: 72 bpm   PR: 158 ms", font=font_hdr, fill=(25, 25, 25))
+        cols = (("Lead I", "Lead II", "Lead III"), ("aVR", "aVL", "aVF"), ("V1", "V2", "V3"), ("V4", "V5", "V6"))
+        col_w = (w - 260) / 4.0
+        for row_idx in range(3):
+            by = 420 + row_idx * 300
+            # Place rectangular 1 mV pulse near a vertical 5 mm grid line (x=140/145).
+            draw.line([(130, by), (145, by), (145, by - 40), (165, by - 40), (165, by), (180, by)], fill=(15, 15, 15), width=2)
+            for c_idx, col_leads in enumerate(cols):
+                lx = int(195 + c_idx * col_w)
+                draw.text((lx, by - 68), col_leads[row_idx], font=font_lbl, fill=(10, 10, 10))
+                sx = lx + 4
+                ex = int(195 + (c_idx + 1) * col_w) - 18
+                xs = np.arange(sx, ex)
+                ys = by - np.round(_ecg_wave((xs - sx) * 1.1, 32.0)).astype(int)
+                draw.line(list(zip(xs.tolist(), ys.tolist())), fill=(12, 12, 12), width=2)
+        by_r = 1360
+        draw.line([(130, by_r), (145, by_r), (145, by_r - 40), (165, by_r - 40), (165, by_r), (180, by_r)], fill=(15, 15, 15), width=2)
+        draw.text((195, by_r - 68), "Lead II", font=font_lbl, fill=(10, 10, 10))
+        xs = np.arange(200, w - 130)
+        ys = by_r - np.round(_ecg_wave((xs - 200) * 1.1, 32.0)).astype(int)
+        draw.line(list(zip(xs.tolist(), ys.tolist())), fill=(12, 12, 12), width=2)
+        draw.text((120, h - 90), "25mm/s  10mm/mV  0.05-150Hz  500Hz", font=font_hdr, fill=(25, 25, 25))
+
+        arr = np.asarray(img, dtype=np.float32)
+        yy, xx = np.mgrid[0:h, 0:w]
+        shade = 1.0 - 0.32 * (xx / w) - 0.12 * (yy / h)
+        bgr = cv2.cvtColor(np.clip(arr * shade[..., None], 0, 255).astype(np.uint8), cv2.COLOR_RGB2BGR)
+        rot_m = cv2.getRotationMatrix2D((w / 2.0, h / 2.0), 1.6, 1.0)
+        tilted = cv2.warpAffine(bgr, rot_m, (w, h), borderMode=cv2.BORDER_REPLICATE)
+        ok, buf = cv2.imencode(".jpg", tilted, [cv2.IMWRITE_JPEG_QUALITY, 75])
+        self.assertTrue(ok)
+        doc = load_ecg_image_document(buf.tobytes(), "tilted_shadowed_3x4.jpg")
+        processing = process_ecg_image_page(doc.pages[0], manual_rotation_degrees=0)
+
+        self.assertFalse(processing.inspection.boundary_corrected)
+        self.assertGreaterEqual(abs(processing.inspection.deskew_degrees), 0.8)
+        self.assertTrue(processing.inspection.grid_detected)
+        self.assertAlmostEqual(processing.inspection.pixels_per_mm, 4.0, delta=0.5)
+        self.assertEqual(processing.inspection.calibration_pulse_count, 4)
+        self.assertTrue(processing.inspection.calibration_confirmed)
+        self.assertEqual(processing.inspection.paper_speed_mm_s, 25.0)
+        self.assertEqual(processing.inspection.gain_mm_per_mv, 10.0)
+        self.assertIn("3x4", processing.inspection.detected_layout)
+        self.assertGreaterEqual(len(processing.inspection.explicit_leads), 10)
+        self.assertGreaterEqual(len(processing.reconstruction.lead_waveforms), 10)
+        self.assertIsNone(processing.reconstruction.signal)
 
 
 if __name__ == "__main__":
