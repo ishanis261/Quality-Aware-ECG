@@ -1,10 +1,10 @@
 [theme]
-base = "dark"
-primaryColor = "#39c9c1"
-backgroundColor = "#08141e"
-secondaryBackgroundColor = "#10232f"
-textColor = "#e5eef2"
-borderColor = "#294552"
+base = "light"
+primaryColor = "#B8325A"
+backgroundColor = "#FFF5F7"
+secondaryBackgroundColor = "#FFFBFC"
+textColor = "#29232A"
+borderColor = "#F0DBE2"
 font = "sans-serif"
 headingFont = "sans-serif"
 baseRadius = "12px"
@@ -13,13 +13,13 @@ showWidgetBorder = true
 showSidebarBorder = true
 paddingTop = "1.25rem"
 paddingBottom = "2rem"
-chartCategoricalColors = ["#39c9c1", "#76b7e5", "#9d8de0", "#55b98c", "#e0a96d", "#e27f8c", "#8da6b0"]
-chartSequentialColors = ["#e6f4f3", "#c5e8e5", "#9edbd6", "#75cdc7", "#53beb9", "#3da8a7", "#2d8d91", "#206c77", "#164c5d", "#0c2d42"]
-chartDivergingColors = ["#6e263b", "#9a4052", "#c16b6b", "#d99b86", "#e8c9ad", "#c5d9d4", "#91c5c6", "#5a9fae", "#326f89", "#1a4565"]
-dataframeHeaderBackgroundColor = "#142a36"
-dataframeHeaderTextColor = "#e5eef2"
-dataframeBorderColor = "#294552"
+chartCategoricalColors = ["#B8325A", "#D989A2", "#92546C", "#BA7A8F", "#A98C97", "#E0A96D", "#756B73"]
+chartSequentialColors = ["#FFF5F7", "#FCE8EF", "#F5CFDC", "#E9B9C9", "#D989A2", "#C95A7C", "#B8325A", "#9E294C", "#76223E", "#4D1A2C"]
+chartDivergingColors = ["#7C253E", "#A83A57", "#D989A2", "#E9B9C9", "#FFFBFC", "#EBDDE2", "#BDAAB2", "#967F89", "#756B73", "#4E444B"]
+dataframeHeaderBackgroundColor = "#FCE8EF"
+dataframeHeaderTextColor = "#29232A"
+dataframeBorderColor = "#F0DBE2"
 
 [theme.sidebar]
-backgroundColor = "#0a1923"
-secondaryBackgroundColor = "#10232f"
+backgroundColor = "#FFF0F4"
+secondaryBackgroundColor = "#FFFBFC"

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from io import BytesIO
+from datetime import datetime
 import hashlib
 import json
 import math
@@ -43,7 +44,9 @@ from ui.ecg_image_loader import (
     load_ecg_image_document,
     process_ecg_image_page,
 )
+from ui.ecg_image_processing import LeadRegion, digitize_lead_region
 from ui.report_exports import build_pdf_report, build_png_summary, build_waveform_png
+from ui.single_lead_image_page import render_single_lead_image_page
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 MODEL_CONFIG_PATH = PROJECT_ROOT / "deployment" / "model_config.json"
@@ -73,6 +76,7 @@ DOCTOR_NAVIGATION = (
     "Signal Quality",
     "Clinical Summary",
     "Reports",
+    "Lead II image analysis",
 )
 RESEARCH_NAVIGATION = DOCTOR_NAVIGATION + (
     "Research Tools",
@@ -88,48 +92,37 @@ MODEL_STATUS_KEYS = {
 
 
 def _apply_dashboard_styles() -> None:
-    """Apply restrained medical navy/teal polish while leaving base colors to theme.toml."""
+    """Apply the warm rose visual system used throughout the ECG workspace."""
     st.html(
         """
         <style>
         [data-testid="stAppViewContainer"] {
-            background:
-                radial-gradient(ellipse at 86% 0%, rgba(32, 179, 177, 0.08), transparent 34%),
-                var(--background-color);
+            background: radial-gradient(ellipse at 88% 0%, rgba(184, 50, 90, 0.055), transparent 38%), var(--background-color);
         }
-        [data-testid="stHeader"] {
-            background: rgba(8, 19, 29, 0.72);
-        }
-        [data-testid="stSidebar"] {
-            border-right: 1px solid rgba(115, 163, 180, 0.16);
-        }
-        [class*="st-key-app_hero"] {
-            border: 1px solid rgba(91, 164, 177, 0.28);
-            border-radius: 18px;
-            box-shadow: 0 12px 30px rgba(0, 0, 0, 0.16);
-            background: linear-gradient(118deg, rgba(17, 43, 55, 0.94), rgba(13, 30, 42, 0.94));
-        }
-        [class*="st-key-upload_ecg_hero_card"] {
-            border: 1.5px solid rgba(57, 201, 193, 0.42);
-            border-radius: 16px;
-            box-shadow: 0 14px 32px rgba(0, 0, 0, 0.22);
-            background: linear-gradient(145deg, rgba(14, 34, 46, 0.96), rgba(10, 24, 34, 0.96));
-        }
-        [class*="st-key-upload_ecg_hero_card"] [data-testid="stFileUploaderDropzone"] {
-            border: 2px dashed rgba(57, 201, 193, 0.55);
-            border-radius: 14px;
-            padding: 1.35rem 1.25rem;
-            background: rgba(8, 22, 31, 0.65);
-        }
-        [class*="st-key-analysis_card"],
-        [class*="st-key-dashboard_card"],
-        [class*="st-key-output_card"] {
-            border-radius: 14px;
-        }
-        div.stButton > button[kind="primary"] {
-            box-shadow: 0 5px 16px rgba(36, 197, 187, 0.16);
-            font-weight: 650;
-        }
+        [data-testid="stHeader"] { background: rgba(255, 245, 247, 0.88); border-bottom: 1px solid rgba(184, 50, 90, 0.08); }
+        [data-testid="stSidebar"] { border-right: 1px solid #f1dce3; background: #fff0f4; }
+        [data-testid="stSidebar"] [data-testid="stRadio"] label { border-radius: 8px; padding: 0.38rem 0.5rem; margin: 0.12rem 0; }
+        [data-testid="stSidebar"] [data-testid="stRadio"] label::before { display: inline-block; width: 1.55rem; color: #9e294c; font-size: 1rem; font-weight: 650; text-align: center; }
+        [data-testid="stSidebar"] [data-testid="stRadio"] label:nth-of-type(1)::before { content: "⌂"; }
+        [data-testid="stSidebar"] [data-testid="stRadio"] label:nth-of-type(2)::before { content: "∿"; }
+        [data-testid="stSidebar"] [data-testid="stRadio"] label:nth-of-type(3)::before { content: "✓"; }
+        [data-testid="stSidebar"] [data-testid="stRadio"] label:nth-of-type(4)::before { content: "≡"; }
+        [data-testid="stSidebar"] [data-testid="stRadio"] label:nth-of-type(5)::before { content: "▤"; }
+        [data-testid="stSidebar"] [data-testid="stRadio"] label:nth-of-type(6)::before { content: "⚙"; }
+        [data-testid="stSidebar"] [data-testid="stRadio"] label:nth-of-type(7)::before { content: "▥"; }
+        [data-testid="stSidebar"] [data-testid="stRadio"] label:has(input:checked) { background: #fce8ef; color: #9e294c; font-weight: 650; }
+        [data-testid="stMainBlockContainer"] { max-width: 1480px; padding-top: 2rem; }
+        [data-testid="stVerticalBlockBorderWrapper"] { border-color: #f0dbe2 !important; background: #fffbfc; box-shadow: 0 5px 18px rgba(83, 37, 54, 0.045); }
+        [class*="st-key-app_hero"] { border: 1px solid #f0d4de; border-radius: 14px; box-shadow: 0 8px 24px rgba(83, 37, 54, 0.055); background: linear-gradient(118deg, #fffbfc, #fff4f7); }
+        [class*="st-key-upload_ecg_hero_card"] { border: 1.5px solid #e9b9c9; border-radius: 14px; box-shadow: 0 10px 26px rgba(83, 37, 54, 0.075); background: #fffbfc; }
+        [class*="st-key-upload_ecg_hero_card"] [data-testid="stFileUploaderDropzone"] { border: 2px dashed #d989a2; border-radius: 10px; padding: 1.15rem 1.1rem; background: #fff5f7; }
+        [class*="st-key-analysis_card"], [class*="st-key-dashboard_card"], [class*="st-key-output_card"] { border-radius: 12px; }
+        div.stButton > button[kind="primary"] { box-shadow: 0 4px 12px rgba(184, 50, 90, 0.15); font-weight: 650; }
+        [data-testid="stMetric"] { background: #fff7f9; border: 1px solid #f2dfe5; border-radius: 10px; padding: 0.75rem; }
+        [data-testid="stMetricLabel"] { color: #756b73; }
+        [data-testid="stAlert"] { border-radius: 9px; }
+        [data-testid="stFileUploaderDropzoneInstructions"] small { color: #756b73; }
+        @media (max-width: 900px) { [data-testid="stMainBlockContainer"] { padding-top: 1rem; } }
         </style>
         """
     )
@@ -137,19 +130,14 @@ def _apply_dashboard_styles() -> None:
 
 def _page_header(title: str, subtitle: str, icon: str) -> None:
     with st.container(border=True, key="app_hero"):
-        eyebrow_col, status_col = st.columns([3, 1], vertical_alignment="center")
+        eyebrow_col, context_col = st.columns([3.2, 1], vertical_alignment="center")
         with eyebrow_col:
-            st.caption("QUALITY-AWARE 12-LEAD ECG  /  RESEARCH PROTOTYPE")
             st.title(title, icon=icon, anchor=False)
             st.markdown(subtitle)
-        with status_col:
-            st.badge(
-                "Research use only",
-                icon=":material/science:",
-                color="orange",
-            )
-            st.caption("Not clinically validated · Not a diagnosis")
-    st.warning(EMERGENCY_WARNING, title="Emergency warning")
+        with context_col:
+            st.caption(datetime.now().strftime("%A, %d %B %Y"))
+            active_name = st.session_state.get("analysis_record_name")
+            st.caption(f"Active record\n{active_name}" if active_name else "No active record")
 
 
 def _navigate_to_page(page: str) -> None:
@@ -188,11 +176,11 @@ def _render_sidebar() -> tuple[str, bool]:
         st.session_state["dashboard_navigation"] = "Dashboard"
 
     with st.sidebar:
-        st.markdown("## :material/ecg_heart: Quality-Aware ECG")
-        st.caption("12-lead ECG review · reliability-guided research prototype")
+        st.markdown("### ♡ 12-lead ECG")
+        st.caption("Review workspace")
         st.space("small")
         page = st.radio(
-            "Navigation",
+            "Workspace",
             options=nav_options,
             key="dashboard_navigation",
             label_visibility="collapsed",
@@ -203,10 +191,10 @@ def _render_sidebar() -> tuple[str, bool]:
             st.caption(f"**Active record:** {active_name}")
         st.divider()
         dev_mode = st.toggle(
-            "Developer / research mode",
+            "Developer / Research Mode",
             value=dev_mode,
             key="developer_research_mode",
-            help="Show internal PTB-XL benchmark selector, model evaluation tables, and vision debug overlays.",
+            help="Show internal dataset tools, saved model evaluation, and image diagnostics.",
         )
         if dev_mode:
             artifact_status = _model_artifact_status()
@@ -517,11 +505,15 @@ def _render_image_processing_results(
             border=True,
         )
         metrics[2].metric(
-            "Calibration confidence",
+            "Physical calibration",
             (
-                f"{inspection.calibration_confidence:.0%}"
+                f"Confirmed ({inspection.calibration_confidence:.0%} text confidence)"
                 if inspection.calibration_confirmed
-                else "Not confirmed"
+                else (
+                    "Text recognized; scale unconfirmed"
+                    if inspection.calibration_text_recognized
+                    else "Not confirmed"
+                )
             ),
             border=True,
         )
@@ -698,42 +690,125 @@ def _render_image_processing_results(
         )
         st.caption(f"Detected rhythm strip(s): {rhythm_summary}")
     if reconstruction.lead_waveforms:
-        available_leads = [
-            lead for lead in MODEL_LEADS if lead in reconstruction.lead_waveforms
-        ]
-        selected_lead = st.selectbox(
-            "Preview digitized lead",
-            available_leads,
-            key=f"ecg_image_lead_{digest[:12]}_{page_number}",
+        st.subheader("Individually digitized leads", anchor=False)
+        st.caption(
+            "Each trace is shown independently with measured coverage. Partial leads are not combined or sent to models."
         )
-        waveform = reconstruction.lead_waveforms[selected_lead]
-        waveform_figure = go.Figure(
-            go.Scatter(
-                x=np.arange(len(waveform)) / 500.0,
-                y=waveform,
-                mode="lines",
-                line={"color": "#2dd4bf", "width": 1.4},
-            )
-        )
-        waveform_figure.update_layout(
-            height=280,
-            margin={"l": 8, "r": 8, "t": 8, "b": 8},
-            xaxis_title="Time (s)",
-            yaxis_title="Voltage (mV)",
-            template="plotly_dark",
-        )
-        st.plotly_chart(
-            waveform_figure,
-            alt=(
-                f"Digitized waveform for lead {selected_lead}"
-                if reconstruction.signal is not None
-                else (
-                    f"Partial digitized waveform for lead {selected_lead}; "
-                    "not passed to model inference"
+        for lead in MODEL_LEADS:
+            waveform = reconstruction.lead_waveforms.get(lead)
+            if waveform is None:
+                continue
+            with st.expander(
+                f"Lead {lead} · {reconstruction.lead_trace_confidences.get(lead, 0.0):.0%} trace coverage · "
+                f"{reconstruction.lead_durations.get(lead, 0.0):.2f} s",
+                expanded=False,
+            ):
+                region = reconstruction.lead_regions.get(lead)
+                oriented_image = processing.diagnostic_images.get("corrected")
+                if region is not None and oriented_image is not None:
+                    st.image(
+                        oriented_image.crop((region.x_start, region.y_start, region.x_end, region.y_end)),
+                        caption=f"Detected lead {lead} region · {region.label_source}",
+                        width="stretch",
+                    )
+                waveform_figure = go.Figure(
+                    go.Scatter(
+                        x=np.arange(len(waveform)) / 500.0,
+                        y=waveform,
+                        mode="lines",
+                        connectgaps=False,
+                        line={"color": "#B8325A", "width": 1.4},
+                    )
                 )
-            ),
-            width="stretch",
-        )
+                waveform_figure.update_layout(
+                    height=250,
+                    margin={"l": 8, "r": 8, "t": 8, "b": 8},
+                    xaxis_title="Time from extracted segment start (s)",
+                    yaxis_title="Voltage (mV)",
+                    template="plotly_dark",
+                )
+                st.plotly_chart(
+                    waveform_figure,
+                    alt=f"Digitized waveform for lead {lead}; partial values remain missing",
+                    width="stretch",
+                )
+
+    explicit_region_leads = [lead for lead in MODEL_LEADS if lead in inspection.explicit_leads]
+    if explicit_region_leads:
+        with st.expander("Correct an individual lead region", expanded=False):
+            st.caption(
+                "Adjust the crop and baseline for one OCR-confirmed label, then preview its trace. "
+                "This review aid cannot complete or authorize 12-lead inference."
+            )
+            corrected_source = processing.diagnostic_images.get("corrected") or processing.enhanced_image
+            image_width, image_height = corrected_source.size
+            selected_lead = st.selectbox(
+                "OCR-confirmed lead",
+                explicit_region_leads,
+                key=f"ecg_region_correction_lead_{digest[:12]}_{page_number}",
+            )
+            automatic = reconstruction.lead_regions.get(selected_lead)
+            defaults = automatic or LeadRegion(
+                lead=selected_lead,
+                label_source="OCR",
+                label_confidence=inspection.explicit_lead_confidences.get(selected_lead, 0.0),
+                row_index=0,
+                x_start=int(image_width * 0.04),
+                x_end=int(image_width * 0.96),
+                y_start=int(image_height * 0.15),
+                y_end=int(image_height * 0.85),
+                baseline_y=image_height / 2,
+                duration_seconds=0.0,
+            )
+            with st.form(f"ecg_region_correction_form_{digest[:12]}_{page_number}"):
+                correction_cols = st.columns(2)
+                x_start = correction_cols[0].number_input("Left (px)", 0, image_width - 2, int(defaults.x_start))
+                x_end = correction_cols[1].number_input("Right (px)", 1, image_width, int(defaults.x_end))
+                y_start = correction_cols[0].number_input("Top (px)", 0, image_height - 2, int(defaults.y_start))
+                y_end = correction_cols[1].number_input("Bottom (px)", 1, image_height, int(defaults.y_end))
+                baseline = st.number_input(
+                    "Baseline (px)", 0.0, float(image_height), float(defaults.baseline_y), step=1.0
+                )
+                correction_submitted = st.form_submit_button("Preview corrected lead region")
+            if correction_submitted:
+                if not inspection.calibration_confirmed or not inspection.pixels_per_mm or not inspection.paper_speed_mm_s or not inspection.gain_mm_per_mv:
+                    st.warning("A corrected waveform cannot be calibrated because physical grid, paper speed, gain, and pulse evidence are not all confirmed.")
+                elif x_end <= x_start or y_end <= y_start or not y_start <= baseline <= y_end:
+                    st.warning("Choose a non-empty crop with the baseline inside its vertical bounds.")
+                else:
+                    manual_region = LeadRegion(
+                        lead=selected_lead,
+                        label_source="user-corrected OCR region",
+                        label_confidence=inspection.explicit_lead_confidences.get(selected_lead, 0.0),
+                        row_index=defaults.row_index,
+                        x_start=int(x_start), x_end=int(x_end),
+                        y_start=int(y_start), y_end=int(y_end),
+                        baseline_y=float(baseline),
+                        duration_seconds=(x_end - x_start) / (inspection.pixels_per_mm * inspection.paper_speed_mm_s),
+                    )
+                    corrected_bgr = np.asarray(corrected_source.convert("RGB"))[:, :, ::-1].copy()
+                    corrected_trace = digitize_lead_region(
+                        corrected_bgr,
+                        manual_region,
+                        pixels_per_mm=inspection.pixels_per_mm,
+                        paper_speed_mm_s=inspection.paper_speed_mm_s,
+                        gain_mm_per_mv=inspection.gain_mm_per_mv,
+                        baseline_y=manual_region.baseline_y,
+                    )
+                    if corrected_trace.signal_mv is None:
+                        st.warning(corrected_trace.warning or "No corrected waveform could be digitized.")
+                    else:
+                        st.metric("Corrected lead trace coverage", f"{corrected_trace.pixel_coverage:.0%}")
+                        corrected_figure = go.Figure(go.Scatter(
+                            x=np.arange(len(corrected_trace.signal_mv)) / 500.0,
+                            y=corrected_trace.signal_mv,
+                            mode="lines",
+                            connectgaps=False,
+                            line={"color": "#147D75", "width": 1.4},
+                        ))
+                        corrected_figure.update_layout(height=250, xaxis_title="Time from corrected segment start (s)", yaxis_title="Voltage (mV)", template="plotly_dark")
+                        st.plotly_chart(corrected_figure, alt=f"User-corrected lead {selected_lead} preview", width="stretch")
+                        st.caption("This manually corrected preview is not included in the validated combined signal or model inference.")
     for warning in reconstruction.warnings:
         st.warning(warning)
     if reconstruction.signal is None:
@@ -769,34 +844,36 @@ def _render_doctor_dashboard(
     analysis: ECGAnalysis | None,
     predictions: dict[str, Any] | None,
 ) -> None:
+    hour = datetime.now().hour
+    greeting = "Good morning" if hour < 12 else "Good afternoon" if hour < 18 else "Good evening"
     _page_header(
-        "Quality-Aware 12-Lead ECG",
-        "Upload a 12-lead ECG image, scanned PDF, or validated digital recording "
-        "for signal-quality assessment and research pattern screening.",
-        ":material/ecg_heart:",
+        greeting,
+        "Review an ECG recording, inspect signal quality, and prepare a clear summary for clinician review.",
+        "🫀",
     )
 
     with st.container(border=True, key="upload_ecg_hero_card"):
-        st.subheader("UPLOAD ECG", anchor=False)
-        st.caption(
-            "Primary workflow: drag and drop an ECG photograph or scanned PDF "
-            "(PNG, JPG, JPEG, PDF). Validated digital files (NPZ, CSV) are also supported."
-        )
-        uploaded_file = st.file_uploader(
-            "Drag and drop ECG file here",
-            type=["png", "jpg", "jpeg", "pdf", "npz", "csv"],
-            help=(
-                "Upload an ECG image (PNG, JPG, JPEG) or PDF (recommended), or a "
-                "validated 500 Hz 12-lead digital recording (NPZ, CSV)."
-            ),
-            key="ecg_upload",
-        )
+        upload_col, guidance_col = st.columns([1.8, 1], gap="large", vertical_alignment="center")
+        with upload_col:
+            st.subheader("Upload ECG", anchor=False)
+            st.markdown("Drop an ECG image, scanned report, or digital recording here to begin.")
+            uploaded_file = st.file_uploader(
+                "Drop ECG files here",
+                type=["png", "jpg", "jpeg", "pdf", "npz", "csv"],
+                help=(
+                    "Upload an ECG image (PNG, JPG, JPEG) or PDF, or a validated "
+                    "500 Hz 12-lead digital recording (NPZ, CSV)."
+                ),
+                key="ecg_upload",
+            )
+        with guidance_col:
+            st.markdown("#### Accepted formats")
+            st.markdown("PNG · JPG · JPEG · PDF  \nNPZ · CSV")
+            st.caption("Digital signals require 12 leads, 500 Hz, 10 seconds, canonical lead order, and physical mV units.")
+            st.caption("Image calibration is read from the page; missing scale information is never assumed.")
 
         if uploaded_file is None:
-            st.caption(
-                "Supported formats: PNG · JPG · JPEG · PDF · NPZ · CSV  |  "
-                "Model contract: 12 leads · 500 Hz · 10 s · mV (never assumed for images)"
-            )
+            st.caption("Your upload stays in this workspace session and is not added to a saved patient list.")
         else:
             source_name = uploaded_file.name
             suffix = Path(source_name).suffix.lower()
@@ -1120,35 +1197,51 @@ def _render_doctor_dashboard(
         summary = _summary_features(active_analysis)
         assessment = _assessment_for_analysis(active_analysis, active_preds)
         quality_label = _quality_band_label(active_analysis.reliability_score, complete=True)
-        with st.container(border=True, key="dashboard_card"):
-            st.subheader(
-                f"Latest analysis · {st.session_state.get('analysis_record_name', 'ECG Record')}",
-                anchor=False,
-            )
-            kpi_cols = st.columns(4)
-            hr = summary["heart_rate_bpm"]
-            qtc = summary["qtc_bazett_ms"]
-            kpi_cols[0].metric("Heart rate", f"{hr:.1f} bpm" if hr is not None else "Unavailable", border=True)
-            kpi_cols[1].metric("QTc (Bazett)", f"{qtc:.1f} ms" if qtc is not None else "Unavailable", border=True)
-            kpi_cols[2].metric(
-                "Signal quality",
-                f"{quality_label} ({active_analysis.reliability_score:.2f})",
-                border=True,
-            )
-            kpi_cols[3].metric(
-                "Research flag",
-                "Inconclusive"
-                if assessment["category"] == "Inconclusive"
-                else "Flag detected"
-                if assessment["detected_patterns"]
-                else "No flag detected",
-                border=True,
-            )
-            btn_cols = st.columns(4, gap="small")
-            btn_cols[0].button("ECG Analysis", on_click=_navigate_to_page, args=("ECG Analysis",), width="stretch")
-            btn_cols[1].button("Signal Quality", on_click=_navigate_to_page, args=("Signal Quality",), width="stretch")
-            btn_cols[2].button("Clinical Summary", on_click=_navigate_to_page, args=("Clinical Summary",), width="stretch")
-            btn_cols[3].button("Reports", on_click=_navigate_to_page, args=("Reports",), width="stretch")
+        latest_col, recent_col = st.columns([1.7, 1], gap="large")
+        with latest_col:
+            with st.container(border=True, key="dashboard_card"):
+                st.subheader("Latest analysis", anchor=False)
+                st.caption(st.session_state.get("analysis_record_name", "ECG record"))
+                kpi_cols = st.columns(4)
+                hr = summary["heart_rate_bpm"]
+                qtc = summary["qtc_bazett_ms"]
+                kpi_cols[0].metric("Heart rate", f"{hr:.1f} bpm" if hr is not None else "Unavailable", border=True)
+                kpi_cols[1].metric("QTc (Bazett)", f"{qtc:.1f} ms" if qtc is not None else "Unavailable", border=True)
+                kpi_cols[2].metric(
+                    "Signal quality",
+                    f"{quality_label} ({active_analysis.reliability_score:.2f})",
+                    border=True,
+                )
+                kpi_cols[3].metric(
+                    "Summary status",
+                    "Inconclusive"
+                    if assessment["category"] == "Inconclusive"
+                    else "Review flag"
+                    if assessment["detected_patterns"]
+                    else "No flag",
+                    border=True,
+                )
+                btn_cols = st.columns(4, gap="small")
+                btn_cols[0].button("ECG Analysis", on_click=_navigate_to_page, args=("ECG Analysis",), width="stretch")
+                btn_cols[1].button("Signal Quality", on_click=_navigate_to_page, args=("Signal Quality",), width="stretch")
+                btn_cols[2].button("Clinical Summary", on_click=_navigate_to_page, args=("Clinical Summary",), width="stretch")
+                btn_cols[3].button("Reports", on_click=_navigate_to_page, args=("Reports",), width="stretch")
+        with recent_col:
+            with st.container(border=True):
+                st.subheader("Recent ECG records", anchor=False)
+                st.markdown("**Current session**")
+                st.write(st.session_state.get("analysis_record_name", "ECG record"))
+                st.caption("No earlier records are stored in this session.")
+    else:
+        empty_col, history_col = st.columns([1.7, 1], gap="large")
+        with empty_col:
+            with st.container(border=True, key="dashboard_card"):
+                st.subheader("Latest analysis", anchor=False)
+                st.info("No ECG has been analyzed in this session yet. Upload a recording above to begin.")
+        with history_col:
+            with st.container(border=True):
+                st.subheader("Recent ECG records", anchor=False)
+                st.caption("No earlier records are available in this session.")
 
 
 def _render_research_tools_page(
@@ -1336,63 +1429,99 @@ def _render_ecg_analysis_page(analysis: ECGAnalysis | None) -> None:
         return
 
     if analysis is None and img_proc is not None:
-        st.error(
-            img_proc.reconstruction.reason
-            or "Automated interval extraction and model inference are unavailable because "
-            "complete 10-second 12-lead ECG reconstruction was not validated."
-        )
-        col_orig, col_part = st.columns(2, gap="small")
-        if src_img is not None:
-            col_orig.image(
-                src_img,
-                caption="Original uploaded ECG",
-                alt="Original uploaded ECG document page",
-                width="stretch",
-            )
-        col_part.subheader("Measured intervals", anchor=False)
-        col_part.info(
-            "Heart rate, PR, QRS, QT, QTc, RR, and cardiac axis are unavailable without "
-            "a complete 10-second 12-lead signal. Missing intervals are never invented."
-        )
-        if img_proc.reconstruction.lead_waveforms:
-            available_leads = [
-                lead for lead in MODEL_LEADS if lead in img_proc.reconstruction.lead_waveforms
-            ]
-            selected_lead = st.selectbox(
-                "Inspect partially extracted lead waveform",
-                available_leads,
-                key="ecg_analysis_partial_lead",
-            )
-            wf = img_proc.reconstruction.lead_waveforms[selected_lead]
-            fig = go.Figure(
-                go.Scatter(
-                    x=np.arange(len(wf)) / 500.0,
-                    y=wf,
-                    mode="lines",
-                    line={"color": "#45d6ce", "width": 1.3},
+        inspection = img_proc.inspection
+        reconstruction = img_proc.reconstruction
+        original_image = src_img or img_proc.enhanced_image
+
+        preview_col, validation_col = st.columns([1.1, 1], gap="large")
+        with preview_col:
+            with st.container(border=True):
+                st.subheader("Uploaded ECG", anchor=False)
+                st.image(
+                    original_image,
+                    caption="Source image retained for review",
+                    alt="Uploaded ECG image",
+                    width="stretch",
                 )
+        with validation_col:
+            with st.container(border=True):
+                st.subheader("Image validation", anchor=False)
+                st.warning(
+                    reconstruction.reason or "Image digitization is incomplete.",
+                    title="Digitization incomplete",
+                )
+                speed_text = (
+                    f"{inspection.paper_speed_mm_s:g} mm/s"
+                    if inspection.paper_speed_mm_s is not None
+                    else "N/A"
+                )
+                gain_text = (
+                    f"{inspection.gain_mm_per_mv:g} mm/mV"
+                    if inspection.gain_mm_per_mv is not None
+                    else "N/A"
+                )
+                validation_metrics = st.columns(4)
+                validation_metrics[0].metric(
+                    "OCR-confirmed leads",
+                    f"{len(inspection.explicit_leads)} / 12",
+                )
+                validation_metrics[1].metric(
+                    "Digitized leads",
+                    f"{len(reconstruction.lead_waveforms)} / 12",
+                )
+                validation_metrics[2].metric("Paper speed", speed_text)
+                validation_metrics[3].metric("Gain", gain_text)
+                st.caption(
+                    "Physical calibration: "
+                    + ("verified" if inspection.calibration_confirmed else "not verified")
+                    + f" · Calibration pulses: {inspection.calibration_pulse_count} confirmed"
+                )
+                st.caption(
+                    "OCR leads: "
+                    + (", ".join(inspection.explicit_leads) or "None")
+                    + " · Digitized leads: "
+                    + (", ".join(reconstruction.lead_waveforms) or "None")
+                )
+
+        st.subheader("ECG measurements", anchor=False)
+        measurement_rows = [
+            {"Measurement": label, "Value": "N/A", "Status": explanation}
+            for label, explanation in (
+                ("Heart rate (HR)", "Requires validated R–R intervals"),
+                ("PR interval", "Not reliably extracted from this image"),
+                ("QRS duration", "Not reliably extracted from this image"),
+                ("QT interval", "Not reliably extracted from this image"),
+                ("QTc", "Requires valid QT and R–R measurements"),
+                ("ST-T", "No validated ST-T measurement available"),
             )
-            fig.update_layout(
-                height=280,
-                margin={"l": 12, "r": 12, "t": 12, "b": 32},
-                paper_bgcolor="rgba(0, 0, 0, 0)",
-                plot_bgcolor="rgba(6, 20, 29, 0.45)",
-                font={"color": "#e6f0f3"},
-                xaxis_title="Time (s)",
-                yaxis_title="Amplitude (mV)",
-            )
-            st.plotly_chart(
-                fig,
-                width="stretch",
-                alt=f"Partially reconstructed waveform for lead {selected_lead}",
-            )
+        ]
+        st.dataframe(
+            pd.DataFrame(measurement_rows),
+            hide_index=True,
+            width="stretch",
+            alt="ECG measurements unavailable from incomplete image digitization",
+        )
+        st.info("Automated 12-lead model inference unavailable for this image.")
         return
 
     assert analysis is not None
     summary = _summary_features(analysis)
     availability = summary["measurement_availability"]
 
-    st.subheader("Extracted cardiac measurements", anchor=False)
+    st.subheader("12-lead waveform", anchor=False)
+    st.caption("Choose raw or filtered signal, select leads, and adjust the visible time window.")
+    _render_waveform_plot(analysis)
+
+    if src_img is not None:
+        with st.expander("View original ECG image", expanded=False):
+            st.image(
+                src_img,
+                caption=f"Original upload · {st.session_state.get('analysis_record_name', '')}",
+                alt="Original uploaded ECG image",
+                width="stretch",
+            )
+
+    st.subheader("Measured intervals", anchor=False)
     measurement_specs = (
         ("Heart rate", "heart_rate_bpm", "bpm"),
         ("RR interval", "rr_interval_ms", "ms"),
@@ -1409,19 +1538,6 @@ def _render_ecg_analysis_page(analysis: ECGAnalysis | None) -> None:
             with st.container(border=True):
                 st.metric(label, display)
                 st.caption(availability.get(key, "Unavailable"))
-
-    if src_img is not None:
-        st.subheader("Original ECG vs. reconstructed waveform", anchor=False)
-        st.image(
-            src_img,
-            caption=f"Original uploaded ECG · {st.session_state.get('analysis_record_name', '')}",
-            alt="Original uploaded ECG image",
-            width="stretch",
-        )
-
-    st.subheader("12-lead ECG waveform", anchor=False)
-    _render_waveform_plot(analysis)
-
 
 def _render_waveform_plot(analysis: ECGAnalysis) -> None:
     mode = st.segmented_control(
@@ -1468,7 +1584,7 @@ def _render_waveform_plot(analysis: ECGAnalysis) -> None:
                     y=data[:, lead_index],
                     mode="lines",
                     name=lead,
-                    line={"color": "#45d6ce", "width": 1.15},
+                    line={"color": "#b8325a", "width": 1.25},
                     hovertemplate=f"{lead}<br>%{{x:.2f}} s · %{{y:.3f}} mV<extra></extra>",
                 ),
                 row=row,
@@ -1479,10 +1595,10 @@ def _render_waveform_plot(analysis: ECGAnalysis) -> None:
             title_text="Time (s)" if row == 6 else None,
             dtick=0.2,
             showgrid=True,
-            gridcolor="rgba(104, 173, 180, 0.22)",
-            minor={"dtick": 0.04, "showgrid": True, "gridcolor": "rgba(228, 129, 147, 0.10)"},
+            gridcolor="rgba(184, 50, 90, 0.16)",
+            minor={"dtick": 0.04, "showgrid": True, "gridcolor": "rgba(184, 50, 90, 0.07)"},
             zeroline=False,
-            tickfont={"color": "#b7cbd2", "size": 9},
+            tickfont={"color": "#756b73", "size": 9},
             row=row,
             col=column,
         )
@@ -1490,10 +1606,10 @@ def _render_waveform_plot(analysis: ECGAnalysis) -> None:
             title_text="mV",
             dtick=0.5,
             showgrid=True,
-            gridcolor="rgba(104, 173, 180, 0.22)",
-            minor={"dtick": 0.1, "showgrid": True, "gridcolor": "rgba(228, 129, 147, 0.10)"},
+            gridcolor="rgba(184, 50, 90, 0.16)",
+            minor={"dtick": 0.1, "showgrid": True, "gridcolor": "rgba(184, 50, 90, 0.07)"},
             zeroline=False,
-            tickfont={"color": "#b7cbd2", "size": 9},
+            tickfont={"color": "#756b73", "size": 9},
             row=row,
             col=column,
         )
@@ -1502,14 +1618,15 @@ def _render_waveform_plot(analysis: ECGAnalysis) -> None:
         margin={"l": 35, "r": 25, "t": 40, "b": 35},
         showlegend=False,
         paper_bgcolor="rgba(0, 0, 0, 0)",
-        plot_bgcolor="rgba(6, 20, 29, 0.45)",
-        font={"color": "#e6f0f3"},
+        plot_bgcolor="#fffbfc",
+        font={"color": "#29232a"},
     )
     st.plotly_chart(
         figure,
         width="stretch",
         theme="streamlit",
         alt=f"{mode} 12-lead ECG waveforms in physical mV",
+        config={"displaylogo": False, "scrollZoom": True},
     )
     st.caption(
         f"Displaying {len(visible_leads)} of 12 standard leads · "
@@ -1600,7 +1717,7 @@ def _render_feature_analysis(analysis: ECGAnalysis | None) -> None:
         go.Bar(
             x=features["Lead"],
             y=pd.to_numeric(features[value_column], errors="coerce"),
-            marker_color="#43c9c4",
+            marker_color="#B8325A",
             hovertemplate=f"%{{x}}<br>%{{y:.4g}} {unit}<extra></extra>",
         )
     )
@@ -1609,7 +1726,7 @@ def _render_feature_analysis(analysis: ECGAnalysis | None) -> None:
         margin={"l": 20, "r": 20, "t": 15, "b": 35},
         paper_bgcolor="rgba(0, 0, 0, 0)",
         plot_bgcolor="rgba(0, 0, 0, 0)",
-        font={"color": "#e6f0f3"},
+        font={"color": "#29232A"},
         xaxis_title="Lead",
         yaxis_title=unit,
         showlegend=False,
@@ -1762,7 +1879,7 @@ def _render_signal_quality(analysis: ECGAnalysis | None, *, dev_mode: bool = Fal
         border=True,
     )
     top_cols[3].metric(
-        "Suitable for research analysis",
+        "Automated analysis suitability",
         "Yes" if suitable else "No — Caution",
         border=True,
     )
@@ -1784,7 +1901,7 @@ def _render_signal_quality(analysis: ECGAnalysis | None, *, dev_mode: bool = Fal
         lambda val: _quality_band_label(val, complete=True)
     )
     bar_colors = [
-        "#39c9c1" if q == "Good" else "#e0a96d" if q == "Moderate" else "#e27f8c"
+        "#B8325A" if q == "Good" else "#e0a96d" if q == "Moderate" else "#e27f8c"
         for q in lead_scores["Quality"]
     ]
     lead_chart = go.Figure(
@@ -1800,7 +1917,7 @@ def _render_signal_quality(analysis: ECGAnalysis | None, *, dev_mode: bool = Fal
         margin={"l": 25, "r": 20, "t": 10, "b": 35},
         paper_bgcolor="rgba(0, 0, 0, 0)",
         plot_bgcolor="rgba(0, 0, 0, 0)",
-        font={"color": "#e6f0f3"},
+        font={"color": "#29232A"},
         xaxis_title="Lead",
         yaxis_title="Reliability (0–1)",
         yaxis={"range": [0, 1]},
@@ -1997,25 +2114,21 @@ def _render_clinical_summary(
 
     if assessment["category"] == "Inconclusive":
         status_text = "Inconclusive — insufficient signal quality."
-        status_color = "gray"
         st.warning(status_text, title="Inconclusive — insufficient signal quality")
     elif has_patterns:
         status_text = "Abnormality-related research flag detected."
-        status_color = "orange" if assessment["category"] == "Moderate" else "red"
         st.warning(status_text, title="Abnormality-related research flag detected")
     elif has_disagreement:
         status_text = "Inconclusive — model disagreement observed."
-        status_color = "orange"
         st.warning(status_text, title="Model disagreement observed")
     else:
         status_text = "No abnormality-related research flag detected."
-        status_color = "green"
         st.success(status_text, title="No abnormality-related research flag detected")
 
     with st.container(border=True, key="risk_assessment_summary"):
         cols = st.columns(4)
         cols[0].metric(
-            "Research status",
+            "Summary status",
             "Inconclusive"
             if assessment["category"] == "Inconclusive"
             else "Flagged"
@@ -2041,41 +2154,34 @@ def _render_clinical_summary(
         st.markdown(assessment["decision_reason"])
         st.markdown(f"**Follow-up guidance:** {assessment['follow_up_guidance']}")
 
-    st.subheader("Abnormality categories & model scores", anchor=False)
+    _render_metric_cards(
+        _summary_features(analysis),
+        (
+            ("Heart rate", "heart_rate_bpm", "bpm"),
+            ("RR interval", "rr_interval_ms", "ms"),
+            ("PR interval", "pr_interval_ms", "ms"),
+            ("QRS duration", "qrs_duration_ms", "ms"),
+            ("QT interval", "qt_interval_ms", "ms"),
+            ("QTc", "qtc_bazett_ms", "ms"),
+            ("Cardiac axis", "cardiac_axis_deg", "°"),
+        ),
+    )
+
+    st.subheader("Saved-model findings", anchor=False)
     if assessment["detected_patterns"]:
         for pattern in assessment["detected_patterns"]:
             with st.container(border=True, key=f"risk_pattern_{pattern['class_code']}"):
                 st.subheader(pattern["title"], anchor=False)
-                st.badge(
-                    f"Flagged by {pattern['supporting_model_count']} of {pattern['valid_model_count']} saved models",
-                    icon=":material/biotech:",
-                    color="orange",
+                st.caption(
+                    f"Flagged by {pattern['supporting_model_count']} of "
+                    f"{pattern['valid_model_count']} available saved models"
                 )
                 st.write(pattern["may_indicate"])
-                ev_frame = pd.DataFrame(pattern["evidence"]).rename(
-                    columns={
-                        "model": "Model",
-                        "score": "Uncalibrated model score",
-                        "saved_threshold": "Saved threshold",
-                        "status": "Threshold decision",
-                    }
-                )
-                ev_frame["Model"] = ev_frame["Model"].map(lambda n: MODEL_LABELS.get(n, n))
-                st.dataframe(
-                    ev_frame[["Model", "Uncalibrated model score", "Saved threshold", "Threshold decision"]],
-                    hide_index=True,
-                    width="stretch",
-                    alt=f"Saved model scores for {pattern['class_code']}",
-                    column_config={
-                        "Uncalibrated model score": st.column_config.NumberColumn(format="%.3f"),
-                        "Saved threshold": st.column_config.NumberColumn(format="%.3f"),
-                    },
-                )
                 st.caption(f"Next step: {pattern['next_step']}")
     else:
         st.info("No PTB-XL abnormality superclass crossed saved thresholds in the active model outputs.")
 
-    st.subheader("Agreement across saved models", anchor=False)
+    st.subheader("Model agreement", anchor=False)
     model_rows = []
     for model_name in MODEL_ORDER:
         out = predictions.get(model_name)
@@ -2090,8 +2196,8 @@ def _render_clinical_summary(
             {
                 "Model": MODEL_LABELS[model_name],
                 "Status": "Available",
-                "Flagged categories": ", ".join(flagged) if flagged else "None (NORM)",
-                "Top class score (uncalibrated)": f"{top_cls} ({probs[top_cls]:.3f})",
+                "Categories above saved thresholds": ", ".join(flagged) if flagged else "None",
+                "Highest class (uncalibrated)": f"{top_cls} ({probs[top_cls]:.3f})",
             }
         )
     st.dataframe(
@@ -2102,9 +2208,8 @@ def _render_clinical_summary(
     )
 
     st.caption(
-        "Important disclaimer: Quality-Aware ECG is a research prototype and has NOT been "
-        "clinically validated. Outputs represent non-validated model scores on five PTB-XL "
-        "superclasses—not confirmed diagnoses, clinical risk percentages, or treatment prescriptions."
+        "For research use only. This system has not been clinically validated. Model outputs are "
+        "uncalibrated research flags, not diagnoses, clinical risk estimates, or treatment advice."
     )
 
 
@@ -2156,7 +2261,7 @@ def _render_model_evaluation() -> list[dict[str, Any]]:
             go.Bar(
                 x=chart_data["Model"],
                 y=chart_data[selected_metric],
-                marker_color="#43c9c4",
+                marker_color="#B8325A",
                 hovertemplate="%{x}<br>%{y:.4f}<extra></extra>",
             )
         )
@@ -2165,7 +2270,7 @@ def _render_model_evaluation() -> list[dict[str, Any]]:
             margin={"l": 20, "r": 20, "t": 15, "b": 80},
             paper_bgcolor="rgba(0, 0, 0, 0)",
             plot_bgcolor="rgba(0, 0, 0, 0)",
-            font={"color": "#e6f0f3"},
+            font={"color": "#29232A"},
             yaxis={"range": [0, 1], "title": selected_metric},
             xaxis={"title": "Saved model report"},
             showlegend=False,
@@ -2197,7 +2302,7 @@ def _build_research_report_payload(
     resolved_record_id = record_id or Path(record_name).stem
     metadata = record_metadata if isinstance(record_metadata, dict) else {}
     return {
-        "report_type": "Quality-Aware ECG research analysis",
+        "report_type": "12-lead ECG research analysis",
         "research_only": True,
         "record_id": resolved_record_id,
         "record": {
@@ -2269,9 +2374,6 @@ def _render_reports(
         _render_empty_analysis_state()
         return
 
-    st.caption(
-        f"Active ECG report: `{st.session_state.get('analysis_record_name', 'Unknown')}`"
-    )
     raw_record_id = str(
         st.session_state.get(
             "analysis_record_id",
@@ -2293,40 +2395,49 @@ def _render_reports(
         source_image_png=source_image_png,
     )
     png_bytes = build_png_summary(report_payload)
-    download_columns = st.columns(3, gap="small")
-    download_columns[0].download_button(
-        "Download PDF report",
-        data=pdf_bytes,
-        file_name=f"{report_name}_research_report.pdf",
-        mime="application/pdf",
-        type="primary",
-        icon=":material/picture_as_pdf:",
-        key="download_research_report_pdf",
-        width="stretch",
-    )
-    download_columns[1].download_button(
-        "Download PNG summary",
-        data=png_bytes,
-        file_name=f"{report_name}_research_summary.png",
-        mime="image/png",
-        icon=":material/image:",
-        key="download_research_report_png",
-        width="stretch",
-    )
-    download_columns[2].download_button(
-        "Download JSON report",
-        data=report_bytes,
-        file_name=f"{report_name}_research_data.json",
-        mime="application/json",
-        icon=":material/data_object:",
-        key="download_research_report",
-        width="stretch",
-    )
-    st.caption(
-        "Exports contain actual session measurements, measurement availability/reliability, "
-        "signal quality, lead reliability, ECG image/waveform, research findings, clinician review "
-        "recommendation, and limitations. Missing numbers appear as Not available."
-    )
+    actions_col, history_col = st.columns([1.8, 1], gap="large")
+    with actions_col:
+        with st.container(border=True):
+            st.subheader("Available report files", anchor=False)
+            st.caption(f"Current ECG · {st.session_state.get('analysis_record_name', 'Unknown')}")
+            download_columns = st.columns(3, gap="small")
+            download_columns[0].download_button(
+                "Download PDF report",
+                data=pdf_bytes,
+                file_name=f"{report_name}_ecg_report.pdf",
+                mime="application/pdf",
+                type="primary",
+                icon=":material/picture_as_pdf:",
+                key="download_research_report_pdf",
+                width="stretch",
+            )
+            download_columns[1].download_button(
+                "Download PNG summary",
+                data=png_bytes,
+                file_name=f"{report_name}_ecg_summary.png",
+                mime="image/png",
+                icon=":material/image:",
+                key="download_research_report_png",
+                width="stretch",
+            )
+            download_columns[2].download_button(
+                "Download JSON data",
+                data=report_bytes,
+                file_name=f"{report_name}_ecg_data.json",
+                mime="application/json",
+                icon=":material/data_object:",
+                key="download_research_report",
+                width="stretch",
+            )
+            st.caption(
+                "Reports include available measurements, reliability, waveform evidence, "
+                "model findings, and limitations. Missing values remain marked unavailable."
+            )
+    with history_col:
+        with st.container(border=True):
+            st.subheader("Report history", anchor=False)
+            st.markdown(f"**Current session**\n\n{st.session_state.get('analysis_record_name', 'ECG record')}")
+            st.caption("Earlier report history is not stored by this workspace.")
 
     if dev_mode:
         with st.expander("Developer exports · CSV tables & saved evaluation reports"):
@@ -2360,7 +2471,7 @@ def _render_reports(
 
 
 def render_dashboard() -> None:
-    """Render the doctor-facing Quality-Aware ECG workspace and optional developer tools."""
+    """Render the doctor-facing ECG workspace and optional developer tools."""
     _apply_dashboard_styles()
     page, dev_mode = _render_sidebar()
     analysis: ECGAnalysis | None = st.session_state.get("ecg_analysis")
@@ -2376,9 +2487,19 @@ def render_dashboard() -> None:
         _render_clinical_summary(analysis, predictions)
     elif page == "Reports":
         _render_reports(analysis, predictions, dev_mode=dev_mode)
+    elif page == "Lead II image analysis":
+        render_single_lead_image_page()
     elif page == "Research Tools" and dev_mode:
         _render_research_tools_page(analysis, predictions)
     elif page == "Model Evaluation" and dev_mode:
         _render_model_evaluation()
     else:
         _render_doctor_dashboard(analysis, predictions)
+
+    with st.container(border=True, key="clinical_disclaimer"):
+        st.markdown("**Clinical use note**")
+        st.markdown(
+            "For research use only. This system has not been clinically validated. "
+            "Measurements and model outputs are not diagnoses, clinical risk estimates, or treatment advice."
+        )
+        st.caption(EMERGENCY_WARNING)

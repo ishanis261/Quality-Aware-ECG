@@ -1,4 +1,4 @@
-"""Branded PDF and high-resolution PNG exports for actual session reports."""
+"""PDF and high-resolution PNG exports for actual session reports."""
 
 from __future__ import annotations
 
@@ -32,10 +32,9 @@ from reportlab.platypus import (
 )
 
 
-NAVY = colors.HexColor("#08141e")
-TEAL = colors.HexColor("#39c9c1")
-PALE = colors.HexColor("#e5eef2")
-MUTED = colors.HexColor("#9db2bc")
+TEAL = colors.HexColor("#B8325A")
+PALE = colors.HexColor("#29232A")
+MUTED = colors.HexColor("#756B73")
 
 
 def build_waveform_png(
@@ -48,20 +47,20 @@ def build_waveform_png(
     if data.ndim != 2 or data.shape[1] != len(lead_names) or sampling_rate_hz <= 0:
         raise ValueError("Waveform plot requires a valid signal and matching lead names.")
     time_axis = np.arange(data.shape[0], dtype=float) / sampling_rate_hz
-    figure = Figure(figsize=(10.5, 6.0), dpi=180, facecolor="#08141e")
+    figure = Figure(figsize=(10.5, 6.0), dpi=180, facecolor="#FFFBFC")
     canvas = FigureCanvasAgg(figure)
     axes = figure.subplots(6, 2, sharex="col")
     for index, (axis, lead) in enumerate(zip(axes.flat, lead_names)):
-        axis.set_facecolor("#0b1c27")
-        axis.plot(time_axis, data[:, index], color="#39c9c1", linewidth=0.55)
-        axis.set_title(str(lead), loc="left", color="#e5eef2", fontsize=7, pad=2)
-        axis.grid(True, color="#294552", linewidth=0.35)
-        axis.tick_params(colors="#9db2bc", labelsize=5, length=2)
-        axis.spines[:].set_color("#294552")
-        axis.set_ylabel("mV", color="#9db2bc", fontsize=5)
+        axis.set_facecolor("#FFF5F7")
+        axis.plot(time_axis, data[:, index], color="#B8325A", linewidth=0.6)
+        axis.set_title(str(lead), loc="left", color="#29232A", fontsize=7, pad=2)
+        axis.grid(True, color="#F0DBE2", linewidth=0.4)
+        axis.tick_params(colors="#756B73", labelsize=5, length=2)
+        axis.spines[:].set_color("#F0DBE2")
+        axis.set_ylabel("mV", color="#756B73", fontsize=5)
         axis.set_xlim(float(time_axis[0]), float(time_axis[-1]))
     for axis in axes[-1, :]:
-        axis.set_xlabel("Time (s)", color="#9db2bc", fontsize=6)
+        axis.set_xlabel("Time (s)", color="#756B73", fontsize=6)
     figure.tight_layout(pad=0.6)
     output = BytesIO()
     canvas.print_png(output)
@@ -104,15 +103,15 @@ def _paragraph(value: Any, style: ParagraphStyle) -> Paragraph:
 def _page_chrome(canvas: Any, document: Any) -> None:
     canvas.saveState()
     width, height = letter
-    canvas.setFillColor(NAVY)
+    canvas.setFillColor(colors.HexColor("#FCE8EF"))
     canvas.rect(0, height - 0.18 * inch, width, 0.18 * inch, stroke=0, fill=1)
     canvas.setFillColor(TEAL)
     canvas.rect(0, height - 0.18 * inch, 1.65 * inch, 0.18 * inch, stroke=0, fill=1)
-    canvas.setStrokeColor(colors.HexColor("#294552"))
+    canvas.setStrokeColor(colors.HexColor("#F0DBE2"))
     canvas.line(0.55 * inch, 0.48 * inch, width - 0.55 * inch, 0.48 * inch)
     canvas.setFont("Helvetica", 8)
     canvas.setFillColor(MUTED)
-    canvas.drawString(0.55 * inch, 0.3 * inch, "QUALITY-AWARE ECG  |  RESEARCH USE ONLY")
+    canvas.drawString(0.55 * inch, 0.3 * inch, "ECG REVIEW  |  FOR RESEARCH USE ONLY")
     canvas.drawRightString(width - 0.55 * inch, 0.3 * inch, f"Page {document.page}")
     canvas.restoreState()
 
@@ -160,12 +159,12 @@ def _table(
         hAlign="LEFT",
     )
     commands = [
-        ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#14313d")),
+        ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#FCE8EF")),
         ("TEXTCOLOR", (0, 0), (-1, 0), TEAL),
         ("TEXTCOLOR", (0, 1 if header else 0), (-1, -1), PALE),
-        ("BACKGROUND", (0, 1), (-1, -1), colors.HexColor("#0d202b")),
-        ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.HexColor("#0d202b"), colors.HexColor("#102630")]),
-        ("GRID", (0, 0), (-1, -1), 0.35, colors.HexColor("#294552")),
+        ("BACKGROUND", (0, 1), (-1, -1), colors.HexColor("#FFFBFC")),
+        ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.HexColor("#FFFBFC"), colors.HexColor("#FFF5F7")]),
+        ("GRID", (0, 0), (-1, -1), 0.35, colors.HexColor("#F0DBE2")),
         ("VALIGN", (0, 0), (-1, -1), "TOP"),
         ("LEFTPADDING", (0, 0), (-1, -1), 6),
         ("RIGHTPADDING", (0, 0), (-1, -1), 6),
@@ -225,8 +224,8 @@ def build_pdf_report(
         leftMargin=0.55 * inch,
         topMargin=0.48 * inch,
         bottomMargin=0.62 * inch,
-        title="Quality-Aware ECG Clinical Research Report",
-        author="Quality-Aware ECG dashboard",
+        title="12-lead ECG Analysis Report",
+        author="ECG Review Workspace",
     )
     styles = getSampleStyleSheet()
     styles.add(
@@ -292,10 +291,10 @@ def build_pdf_report(
     rec_date = _plain(metadata.get("recording_date"))
 
     story: list[Any] = [
-        _paragraph("Quality-Aware 12-Lead ECG", styles["ResearchTitle"]),
-        _paragraph("Clinical research summary report", styles["Section"]),
+        _paragraph("12-lead ECG Analysis Report", styles["ResearchTitle"]),
+        _paragraph("Clinical review summary", styles["Section"]),
         _paragraph(
-            "Research use only. This prototype is not clinically validated and does not "
+            "For research use only. This system has not been clinically validated and does not "
             "provide a confirmed diagnosis, risk percentage, or treatment prescription.",
             styles["ReportBody"],
         ),
@@ -503,7 +502,7 @@ def build_pdf_report(
             _paragraph(
                 report.get(
                     "interpretation_note",
-                    "This system is a non-validated research prototype. Automated outputs "
+                    "This system has not been clinically validated. Automated outputs "
                     "are not diagnoses, disease risk probabilities, or treatment prescriptions.",
                 ),
                 styles["ReportMuted"],
@@ -556,19 +555,19 @@ def _wrap_pixels(
 def build_png_summary(report: Mapping[str, Any]) -> bytes:
     """Create a high-resolution single-page summary from a report payload."""
     width, height = 1800, 2400
-    image = Image.new("RGB", (width, height), "#08141e")
+    image = Image.new("RGB", (width, height), "#FFF5F7")
     draw = ImageDraw.Draw(image)
     title_font = _font(64, bold=True)
     section_font = _font(34, bold=True)
     body_font = _font(27)
     small_font = _font(22)
-    teal, white, muted = "#39c9c1", "#e5eef2", "#9db2bc"
+    teal, white, muted = "#B8325A", "#29232A", "#756B73"
     margin = 96
     content_width = width - 2 * margin
     y = 80
-    draw.rounded_rectangle((margin, y, width - margin, y + 168), radius=26, fill="#10232f", outline="#294552", width=3)
+    draw.rounded_rectangle((margin, y, width - margin, y + 168), radius=20, fill="#FFFBFC", outline="#F0DBE2", width=3)
     draw.rectangle((margin, y, margin + 18, y + 168), fill=teal)
-    draw.text((margin + 48, y + 24), "QUALITY-AWARE ECG", font=title_font, fill=white)
+    draw.text((margin + 48, y + 24), "12-LEAD ECG ANALYSIS", font=title_font, fill=white)
     draw.text((margin + 50, y + 105), "RESEARCH SUMMARY  |  NOT FOR DIAGNOSIS", font=small_font, fill=teal)
     y += 205
 
@@ -672,7 +671,7 @@ def build_png_summary(report: Mapping[str, Any]) -> bytes:
         "immediate emergency medical attention."
     )
     footer_y = max(y, height - 300)
-    draw.line((margin, footer_y, width - margin, footer_y), fill="#294552", width=3)
+    draw.line((margin, footer_y, width - margin, footer_y), fill="#F0DBE2", width=3)
     line_y = footer_y + 28
     for line in _wrap_pixels(draw, disclaimer, small_font, content_width):
         draw.text((margin, line_y), line, font=small_font, fill=muted)
@@ -706,8 +705,8 @@ def _draw_summary_section(
     draw.rounded_rectangle(
         (x, y, x + width, y + section_height),
         radius=22,
-        fill="#0d202b",
-        outline="#294552",
+        fill="#FFFBFC",
+        outline="#F0DBE2",
         width=2,
     )
     draw.text((x + padding, y + padding), _ascii(title), font=section_font, fill=accent)

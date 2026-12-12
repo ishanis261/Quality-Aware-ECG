@@ -1,12 +1,12 @@
-"""Streamlit entry point for the Quality-Aware ECG research dashboard."""
+"""Streamlit entry point for the 12-lead ECG review workspace."""
 
 from __future__ import annotations
 
 import streamlit as st
 
 st.set_page_config(
-    page_title="Quality-Aware ECG | Research workspace",
-    page_icon=":material/ecg_heart:",
+    page_title="12-lead ECG Review",
+    page_icon="🫀",
     layout="wide",
     initial_sidebar_state="expanded",
 )

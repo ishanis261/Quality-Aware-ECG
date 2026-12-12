@@ -29,6 +29,7 @@ from ui.ecg_image_processing import (
     LeadRegion,
     OCRSpan,
     PulseDetection,
+    _assign_individual_lead_regions,
     _assign_layout_regions,
     _estimate_and_deskew,
     _explicit_lead_hits,
@@ -36,6 +37,7 @@ from ui.ecg_image_processing import (
     detect_calibration_pulses,
     detect_ecg_grid,
     digitize_lead_region,
+    _ocr_label_columns,
 )
 
 
@@ -220,7 +222,7 @@ class ECGImageDocumentTests(unittest.TestCase):
         self.assertEqual(identify_leads_from_text(text), MODEL_LEADS)
         self.assertEqual(identify_leads_from_text("I have a report"), ())
 
-    def test_explicit_calibration_is_reported_but_not_inferred_from_grid(self) -> None:
+    def test_calibration_text_is_distinct_from_physical_calibration(self) -> None:
         image = Image.new("RGB", (240, 160), "white")
         page = ECGImagePage(
             image=image,
@@ -230,7 +232,8 @@ class ECGImageDocumentTests(unittest.TestCase):
 
         inspection = inspect_ecg_image_page(page)
 
-        self.assertTrue(inspection.calibration_confirmed)
+        self.assertTrue(inspection.calibration_text_recognized)
+        self.assertFalse(inspection.calibration_confirmed)
         self.assertEqual(inspection.paper_speed_mm_s, 25.0)
         self.assertEqual(inspection.gain_mm_per_mv, 10.0)
 
@@ -238,6 +241,7 @@ class ECGImageDocumentTests(unittest.TestCase):
             ECGImagePage(image=image, page_number=1, embedded_text="")
         )
         self.assertFalse(unmarked.calibration_confirmed)
+        self.assertFalse(unmarked.calibration_text_recognized)
         self.assertIsNone(unmarked.paper_speed_mm_s)
         self.assertIsNone(unmarked.gain_mm_per_mv)
 
@@ -311,7 +315,94 @@ class ECGImageDocumentTests(unittest.TestCase):
 
         self.assertEqual(inspection.paper_speed_mm_s, 50.0)
         self.assertEqual(inspection.gain_mm_per_mv, 5.0)
+        self.assertTrue(inspection.calibration_text_recognized)
         self.assertFalse(inspection.calibration_confirmed)
+
+    def test_grid_detection_confirms_minor_and_major_spacing_under_uneven_light(self) -> None:
+        width, height, px_per_mm = 1200, 900, 5
+        image = Image.new("RGB", (width, height), (248, 240, 232))
+        draw = ImageDraw.Draw(image)
+        _draw_grid(draw, width, height, px_per_mm=px_per_mm)
+        yy, xx = np.mgrid[0:height, 0:width].astype(np.float32)
+        illumination = 0.94 - 0.38 * xx / width - 0.16 * yy / height
+        bgr = cv2.cvtColor(np.asarray(image), cv2.COLOR_RGB2BGR).astype(np.float32)
+        shadowed = np.clip(bgr * illumination[..., None], 0, 255).astype(np.uint8)
+
+        grid = detect_ecg_grid(shadowed)
+
+        self.assertTrue(grid.detected, grid.failure_reason)
+        self.assertAlmostEqual(grid.pixels_per_mm or 0.0, px_per_mm, delta=0.7)
+        self.assertIsNotNone(grid.large_horizontal_px)
+        self.assertIsNotNone(grid.large_vertical_px)
+        self.assertAlmostEqual(grid.large_horizontal_px or 0.0, 5 * px_per_mm, delta=1.5)
+        self.assertAlmostEqual(grid.large_vertical_px or 0.0, 5 * px_per_mm, delta=1.5)
+
+    def test_left_edge_ocr_scans_entire_label_margin_without_weakening_confidence(self) -> None:
+        width, height = 1400, 1200
+        image = Image.new("RGB", (width, height), (255, 250, 250))
+        draw = ImageDraw.Draw(image)
+        font = _load_font(30)
+        left = ("Lead I", "Lead II", "Lead III", "aVR", "aVL", "aVF")
+        right = tuple(f"V{i}" for i in range(1, 7))
+        for row, (limb, chest) in enumerate(zip(left, right)):
+            y = 120 + row * 155
+            draw.text((1, y), limb, font=font, fill=(0, 0, 0))
+            draw.text((720, y), chest, font=font, fill=(0, 0, 0))
+
+        spans = _ocr_label_columns(cv2.cvtColor(np.asarray(image), cv2.COLOR_RGB2BGR))
+        hits = _explicit_lead_hits(spans, width=width, height=height)
+        confidence_by_lead = {lead: confidence for lead, confidence, _, _ in hits}
+
+        self.assertTrue(set(MODEL_LEADS).issubset(confidence_by_lead), confidence_by_lead)
+        self.assertTrue(all(confidence_by_lead[lead] >= 0.75 for lead in MODEL_LEADS))
+
+    def test_six_row_paired_layout_requires_row_and_column_evidence(self) -> None:
+        width, height = 1600, 1100
+        left = ("I", "II", "III", "AVR", "AVL", "AVF")
+        right = tuple(f"V{i}" for i in range(1, 7))
+        pulses = [
+            PulseDetection(x=90, y=150 + row * 140, width=20, height=40, confidence=0.95)
+            for row in range(6)
+        ]
+        hits = []
+        for row, (limb, chest) in enumerate(zip(left, right)):
+            cy = pulses[row].baseline_y - 25
+            hits.append((limb, 0.95, (120.0, cy - 12, 180.0, cy + 12), "label-column-limb"))
+            hits.append((chest, 0.95, (880.0, cy - 12, 940.0, cy + 12), "label-column-chest"))
+
+        layout, regions, explicit, inferred, _ = _assign_layout_regions(
+            hits, pulses, width, height, 4.0, 25.0
+        )
+        self.assertEqual(layout, "6x2")
+        self.assertEqual(len(regions), 12)
+        self.assertEqual({region.lead for region in regions}, set(MODEL_LEADS))
+        self.assertEqual(set(explicit), set(MODEL_LEADS))
+        self.assertFalse(inferred)
+
+        incomplete_layout, incomplete_regions, _, _, _ = _assign_layout_regions(
+            hits[:-1], pulses, width, height, 4.0, 25.0
+        )
+        self.assertEqual(incomplete_layout, "6x2")
+        self.assertEqual(len(incomplete_regions), 11)
+        self.assertNotIn("V6", {region.lead for region in incomplete_regions})
+
+    def test_individual_regions_survive_unconfirmed_layout_without_filling_missing_leads(self) -> None:
+        width, height = 1600, 1100
+        anchors = [(190 + row * 145, 90, 20) for row in range(6)]
+        leads = ("I", "II", "III", "AVR", "AVL", "V1")
+        hits = [
+            (lead, 0.91, (130.0, baseline - 35.0, 180.0, baseline - 12.0), "label-column")
+            for lead, (baseline, _, _) in zip(leads, anchors)
+        ]
+
+        regions = _assign_individual_lead_regions(
+            hits, anchors, width, height, pixels_per_mm=4.0, speed=25.0
+        )
+
+        self.assertEqual({region.lead for region in regions}, set(leads))
+        self.assertTrue(all(region.label_source == "OCR-individual" for region in regions))
+        self.assertTrue(all(region.x_end > region.x_start for region in regions))
+        self.assertNotIn("V2", {region.lead for region in regions})
 
     def test_short_five_second_ecg_image_rejects_inference_and_keeps_previews(self) -> None:
         short_image = _synthetic_ecg_image(width=1520)
@@ -416,7 +507,7 @@ class ECGImageDocumentTests(unittest.TestCase):
         self.assertTrue(processing.reconstruction.lead_missing_segments.get("V1"))
         self.assertIn("untraced waveform gaps", processing.reconstruction.reason or "")
 
-    def test_inferred_leads_are_never_reported_as_ocr_confirmed(self) -> None:
+    def test_missing_paired_layout_labels_do_not_get_assigned_waveform_regions(self) -> None:
         image = _synthetic_ecg_image(width=1520, omit_leads={"V2", "AVF"})
         buffer = BytesIO()
         image.save(buffer, format="PNG")
@@ -427,8 +518,10 @@ class ECGImageDocumentTests(unittest.TestCase):
         self.assertIsNone(processing.reconstruction.signal)
         self.assertNotIn("V2", processing.inspection.explicit_leads)
         self.assertNotIn("AVF", processing.inspection.explicit_leads)
-        self.assertIn("V2", processing.inspection.inferred_leads)
-        self.assertIn("AVF", processing.inspection.inferred_leads)
+        self.assertNotIn("V2", processing.inspection.inferred_leads)
+        self.assertNotIn("AVF", processing.inspection.inferred_leads)
+        self.assertNotIn("V2", processing.reconstruction.lead_waveforms)
+        self.assertNotIn("AVF", processing.reconstruction.lead_waveforms)
 
     def test_reconstruction_quality_dashboard_renders_in_apptest(self) -> None:
         short_image = _synthetic_ecg_image(width=1520)
@@ -591,7 +684,7 @@ class ECGImageDocumentTests(unittest.TestCase):
             app.sidebar.radio(key="dashboard_navigation").value,
             "Dashboard",
         )
-        self.assertIn("UPLOAD ECG", [h.value for h in app.subheader])
+        self.assertIn("Upload ECG", [h.value for h in app.subheader])
 
         # Uploading opens orientation & crop preview on Dashboard before analysis runs.
         app.file_uploader[0].upload("short_5s.png", buf.getvalue(), "image/png").run()
@@ -654,7 +747,14 @@ class ECGImageDocumentTests(unittest.TestCase):
         nav_options = list(app.sidebar.radio(key="dashboard_navigation").options)
         self.assertEqual(
             nav_options,
-            ["Dashboard", "ECG Analysis", "Signal Quality", "Clinical Summary", "Reports"],
+            [
+                "Dashboard",
+                "ECG Analysis",
+                "Signal Quality",
+                "Clinical Summary",
+                "Reports",
+                "Lead II image analysis",
+            ],
         )
 
         # Upload 10s NPZ on Dashboard and click Analyze ECG.
@@ -727,7 +827,8 @@ class ECGImageDocumentTests(unittest.TestCase):
         self.assertAlmostEqual(processing.inspection.pixels_per_mm, 5.0, delta=0.8)
         self.assertEqual(processing.inspection.paper_speed_mm_s, 25.0)
         self.assertEqual(processing.inspection.gain_mm_per_mv, 10.0)
-        self.assertTrue(processing.inspection.calibration_confirmed)
+        self.assertTrue(processing.inspection.calibration_text_recognized)
+        self.assertFalse(processing.inspection.calibration_confirmed)
 
     def test_tilted_perspective_distortion_deskew_and_grid_recovery(self) -> None:
         sheet = cv2.cvtColor(
@@ -805,6 +906,39 @@ class ECGImageDocumentTests(unittest.TestCase):
         )
         self.assertIsNotNone(res.signal_mv)
         self.assertGreaterEqual(res.pixel_coverage, 0.88)
+
+    def test_single_untraced_column_remains_missing_after_resampling(self) -> None:
+        image = np.full((120, 300, 3), 255, dtype=np.uint8)
+        ys = 55 - np.round(18.0 * np.sin(np.arange(300) / 18.0)).astype(int)
+        for x in range(300):
+            if x != 150:
+                cv2.circle(image, (x, int(ys[x])), 1, (0, 0, 0), -1)
+        image[:, 150] = 255
+        region = LeadRegion(
+            lead="II",
+            label_source="OCR",
+            label_confidence=0.95,
+            row_index=0,
+            x_start=0,
+            x_end=300,
+            y_start=0,
+            y_end=120,
+            baseline_y=55.0,
+            duration_seconds=3.0,
+        )
+
+        result = digitize_lead_region(
+            image,
+            region,
+            pixels_per_mm=4.0,
+            paper_speed_mm_s=25.0,
+            gain_mm_per_mv=10.0,
+            baseline_y=55.0,
+        )
+
+        self.assertIsNotNone(result.signal_mv)
+        self.assertTrue(result.missing_segments_seconds)
+        self.assertTrue(np.isnan(result.signal_mv).any())
 
     def test_ocr_uncertainty_and_alias_confidence_stays_strict(self) -> None:
         # Ambiguous tokens ("av1", "il", "vl", or low-confidence text) must never reach >= 0.75 confidence.

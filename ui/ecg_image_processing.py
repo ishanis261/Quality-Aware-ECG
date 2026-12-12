@@ -686,8 +686,10 @@ def _spacing_from_autocorrelation(autocorrelation: np.ndarray | None) -> tuple[f
         peak_fallback = float(np.clip(max(autocorrelation[p] for p in peak_candidates), 0.0, 1.0))
         return None, max(small_confidence, peak_fallback), None
     small = _subpixel_peak(autocorrelation, small_idx)
-    large_lo = max(int(round(4.35 * small)), small_idx + 2)
-    large_hi = min(int(round(5.65 * small)) + 1, len(autocorrelation) // 3)
+    # Keep candidate search consistent with the 3.9x–6.1x consistency gate below.
+    # This changes the search interval only; the dual-axis and confidence gates remain.
+    large_lo = max(int(round(3.9 * small)), small_idx + 2)
+    large_hi = min(int(round(6.1 * small)) + 1, len(autocorrelation) // 3)
     large_candidates = list(range(large_lo, large_hi))
     large_idx = (
         max(large_candidates, key=lambda lag: float(autocorrelation[lag]))
@@ -1317,6 +1319,41 @@ def detect_calibration_pulses(
     thresh = float(np.clip(np.percentile(contrast, 99) * 0.36, 56.0, 92.0))
     binary_ink = ((contrast >= thresh) & (~is_pink)).astype(np.uint8) * 255
     detections = _detect_connected_pulses(image, pixels_per_mm)
+    # A page-wide percentile can hide faint pulses on the shadowed side of a photo.
+    # Re-evaluate overlapping local tiles with the same contrast and physical-size
+    # limits, then let the existing dark-ink and row-alignment checks decide.
+    local_h = max(180, int(round(image.shape[0] * 0.34)))
+    local_w = max(180, int(round(image.shape[1] * 0.34)))
+    step_y = max(1, int(round(local_h * 0.65)))
+    step_x = max(1, int(round(local_w * 0.65)))
+    local_contrast = _ink_contrast(image, pixels_per_mm)
+    y_starts = sorted(set(range(0, max(1, image.shape[0] - local_h + 1), step_y)) | {max(0, image.shape[0] - local_h)})
+    x_starts = sorted(set(range(0, max(1, image.shape[1] - local_w + 1), step_x)) | {max(0, image.shape[1] - local_w)})
+    for y0 in y_starts:
+        for x0 in x_starts:
+            y1, x1 = min(image.shape[0], y0 + local_h), min(image.shape[1], x0 + local_w)
+            tile = local_contrast[y0:y1, x0:x1]
+            if tile.size == 0:
+                continue
+            local_thresh = float(np.clip(np.percentile(tile, 99) * 0.32, 42.0, 78.0))
+            binary_tile = (tile >= local_thresh).astype(np.uint8) * 255
+            count, _, stats, _ = cv2.connectedComponentsWithStats(binary_tile, connectivity=8)
+            for cx, cy, cw, ch, area in stats[1:count]:
+                width_mm, height_mm = cw / pixels_per_mm, ch / pixels_per_mm
+                if (
+                    3.2 <= width_mm <= 7.8
+                    and 7.5 <= height_mm <= 13.0
+                    and area >= pixels_per_mm * pixels_per_mm * 1.8
+                ):
+                    detections.append(
+                        PulseDetection(
+                            x=int(x0 + cx),
+                            y=int(y0 + cy),
+                            width=int(cw),
+                            height=int(ch),
+                            confidence=_score_pulse_box(width_mm, height_mm),
+                        )
+                    )
     detections.extend(_detect_rectangular_pulses(binary_ink, pixels_per_mm))
     verified = [c for c in detections if _pulse_has_dark_ink(max_ch, bg_max, c)]
     if len(verified) < 3:
@@ -1498,7 +1535,9 @@ def _explicit_lead_hits(
         center_x, center_y = (x0 + x1) / 2, (y0 + y1) / 2
         if not (0.06 * height <= center_y <= 0.94 * height):
             continue
-        if not (0.03 * width <= center_x <= 0.96 * width):
+        left_edge_label = span.source.startswith("label-column-limb")
+        min_label_x = -16.0 if left_edge_label else 0.03 * width
+        if not (min_label_x <= center_x <= 0.96 * width):
             continue
         span_area = max(1.0, (x1 - x0) * (y1 - y0))
         if any(
@@ -1665,7 +1704,7 @@ def _ocr_label_columns(
         )
     else:
         columns = (
-            ("label-column-limb", int(width * 0.02), int(width * 0.26), y0, y1),
+            ("label-column-limb", 0, int(width * 0.26), y0, y1),
             ("label-column-q1", int(width * 0.22), int(width * 0.50), y0, y1),
             ("label-column-chest", int(width * 0.46), int(width * 0.74), y0, y1),
             ("label-column-q3", int(width * 0.69), int(width * 0.97), y0, y1),
@@ -1897,7 +1936,6 @@ def digitize_lead_region(
             float((group[-1] + 1) / (pixels_per_mm * paper_speed_mm_s)),
         )
         for group in groups
-        if len(group) > 2
     )
     warning = None
     if valid.sum() < max(10, len(pixel_y) * 0.5):
@@ -2147,15 +2185,6 @@ def _assign_layout_regions(
                     if (r_idx, c_idx) not in cells and expected not in explicit_by_lead:
                         cells[(r_idx, c_idx)] = (expected, 0.45, "layout-inferred", None)
                         inferred_by_lead[expected] = 0.45
-    elif col_count == 2:
-        has_left = any(c == 0 for _, c in cells)
-        has_right = any(c == 1 for _, c in cells)
-        if has_left and has_right:
-            for c_idx, expected_col in enumerate((_LIMB_LEADS, _CHEST_LEADS)):
-                for r_idx, expected in enumerate(expected_col):
-                    if (r_idx, c_idx) not in cells and expected not in explicit_by_lead:
-                        cells[(r_idx, c_idx)] = (expected, 0.45, "layout-inferred", None)
-                        inferred_by_lead[expected] = 0.45
     elif col_count == 1 and len(cells) >= 2:
         for r_idx, expected in enumerate(MODEL_LEADS[: len(main_anchors)]):
             if (r_idx, 0) not in cells and expected not in explicit_by_lead:
@@ -2278,6 +2307,88 @@ def _assign_layout_regions(
             )
 
     return layout_name, regions, explicit_by_lead, inferred_by_lead, rhythm_regions
+
+
+def _assign_individual_lead_regions(
+    hits: Sequence[tuple[str, float, tuple[float, float, float, float], str]],
+    row_anchors: Sequence[tuple[float, int, int]],
+    image_width: int,
+    image_height: int,
+    pixels_per_mm: float,
+    speed: float | None,
+) -> list[LeadRegion]:
+    """Build local ROIs from explicit label evidence without confirming a page layout.
+
+    Each returned region is tied to an OCR-confirmed lead label and a measured row
+    anchor. Missing labels are deliberately left missing. A row's next recognized
+    label bounds its segment; the last recognized segment ends at the paper edge.
+    """
+    if pixels_per_mm <= 0 or not row_anchors:
+        return []
+    explicit = [
+        (lead, conf, box)
+        for lead, conf, box, source in hits
+        if source != "ambiguous-layout-anchor" and conf >= 0.72
+    ]
+    if not explicit:
+        return []
+    row_baselines = np.asarray([item[0] for item in row_anchors], dtype=float)
+    gaps = np.diff(row_baselines)
+    typical_gap = float(np.median(gaps[gaps > 0])) if np.any(gaps > 0) else image_height / 6
+    assigned: dict[int, list[tuple[str, float, tuple[float, float, float, float]]]] = {}
+    for lead, confidence, box in explicit:
+        center_y = (box[1] + box[3]) / 2.0
+        row_idx = int(np.argmin(np.abs(row_baselines - center_y)))
+        if abs(row_baselines[row_idx] - center_y) > 0.55 * typical_gap:
+            continue
+        assigned.setdefault(row_idx, []).append((lead, confidence, box))
+
+    regions: list[LeadRegion] = []
+    left_edge = int(image_width * 0.02)
+    right_edge = int(image_width * 0.96)
+    for row_idx, row_hits in assigned.items():
+        baseline_y, pulse_x, pulse_width = row_anchors[row_idx]
+        prev_gap = row_baselines[row_idx] - row_baselines[row_idx - 1] if row_idx else None
+        next_gap = row_baselines[row_idx + 1] - row_baselines[row_idx] if row_idx + 1 < len(row_baselines) else None
+        adjacent = [gap for gap in (prev_gap, next_gap) if gap is not None and gap > 0]
+        half_height = int(max(12 * pixels_per_mm, (min(adjacent) if adjacent else typical_gap) * 0.46))
+        y0 = max(0, int(baseline_y - half_height))
+        y1 = min(image_height, int(baseline_y + half_height))
+        row_hits.sort(key=lambda item: (item[2][0] + item[2][2]) / 2.0)
+        for index, (lead, confidence, box) in enumerate(row_hits):
+            label_right = int(np.ceil(box[2]))
+            # For the first segment, avoid including its calibration pulse.
+            x0 = max(label_right + 2, left_edge)
+            if index == 0:
+                x0 = max(x0, pulse_x + pulse_width + int(2 * pixels_per_mm))
+            if index + 1 < len(row_hits):
+                next_box = row_hits[index + 1][2]
+                x1 = int(np.floor(next_box[0])) - int(2 * pixels_per_mm)
+            else:
+                x1 = right_edge - int(2 * pixels_per_mm)
+            if x1 - x0 < int(20 * pixels_per_mm):
+                continue
+            regions.append(
+                LeadRegion(
+                    lead=lead,
+                    label_source="OCR-individual",
+                    label_confidence=confidence,
+                    row_index=row_idx,
+                    x_start=x0,
+                    x_end=x1,
+                    y_start=y0,
+                    y_end=y1,
+                    baseline_y=float(baseline_y),
+                    duration_seconds=(x1 - x0) / (pixels_per_mm * speed) if speed else 0.0,
+                )
+            )
+    # Duplicate OCR candidates must not create multiple ROIs for one standard lead.
+    unique: dict[str, LeadRegion] = {}
+    for region in regions:
+        current = unique.get(region.lead)
+        if current is None or region.label_confidence > current.label_confidence:
+            unique[region.lead] = region
+    return [unique[lead] for lead in MODEL_LEADS if lead in unique]
 
 
 def _select_calibration_rows(
@@ -2665,6 +2776,25 @@ def analyze_ecg_image(
             waveform_baselines=waveform_baselines,
         )
     )
+    row_anchors = (
+        [(pulse.baseline_y, pulse.x, pulse.width) for pulse in row_pulses]
+        if row_pulses
+        else [(baseline, int(width * 0.02), 0) for baseline in waveform_baselines]
+    )
+    if grid.pixels_per_mm is not None:
+        individual_regions = _assign_individual_lead_regions(
+            hits,
+            row_anchors,
+            width,
+            height,
+            grid.pixels_per_mm,
+            speed,
+        )
+        existing_region_leads = {region.lead for region in regions}
+        regions.extend(
+            region for region in individual_regions
+            if region.lead not in existing_region_leads
+        )
     inferred = set(inferred_by_lead)
     lead_confidences = dict(explicit_by_lead)
     for lead, conf in inferred_by_lead.items():
@@ -2681,6 +2811,7 @@ def analyze_ecg_image(
     trace_overlays: dict[
         str, tuple[int, int, int, np.ndarray | None, float | None, tuple[tuple[float, float], ...]]
     ] = {}
+    trace_starts: dict[str, int] = {}
 
     if grid.pixels_per_mm and speed and gain is not None:
         px_mm_speed = float(grid.pixels_per_mm * speed)
@@ -2695,6 +2826,7 @@ def analyze_ecg_image(
             )
             durations[region.lead] = attempt.duration_seconds
             trace_confidences[region.lead] = attempt.pixel_coverage
+            trace_starts[region.lead] = attempt.trace_x_start
             missing_segments[region.lead] = attempt.missing_segments_seconds
             trace_overlays[region.lead] = (
                 attempt.trace_x_start,
@@ -2797,6 +2929,13 @@ def analyze_ecg_image(
         durations[lead] >= 10.0 and len(waveforms.get(lead, ())) >= 5000
         for lead in MODEL_LEADS
     )
+    aligned_time_origins = (
+        set(trace_starts) == set(MODEL_LEADS)
+        and max(trace_starts.values()) - min(trace_starts.values())
+        <= max(1.0, grid.pixels_per_mm * speed / 500.0)
+        if speed is not None and grid.pixels_per_mm is not None
+        else False
+    )
     explicit_labels = (
         len(explicit_by_lead) == 12
         and all(explicit_by_lead.get(lead, 0.0) >= 0.75 for lead in MODEL_LEADS)
@@ -2808,7 +2947,10 @@ def analyze_ecg_image(
         and len(pulses) >= 3
     )
     if (
+        detected_layout == "12x1"
+        and
         exact_ten_seconds
+        and aligned_time_origins
         and explicit_labels
         and confirmed_calibration
         and grid.detected

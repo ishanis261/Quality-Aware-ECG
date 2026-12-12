@@ -13,7 +13,12 @@ from PIL import Image, ImageOps, UnidentifiedImageError
 import pypdfium2 as pdfium
 
 from deployment.inference_pipeline import MODEL_LEADS, validate_ecg_signal
-from ui.ecg_image_processing import ImageProcessingResult, analyze_ecg_image, crop_ecg_image
+from ui.ecg_image_processing import (
+    ImageProcessingResult,
+    LeadRegion,
+    analyze_ecg_image,
+    crop_ecg_image,
+)
 
 
 @dataclass(frozen=True)
@@ -65,6 +70,7 @@ class ImageInspection:
     detected_layout: str = "unconfirmed"
     boundary_corrected: bool = False
     calibration_confidence: float = 0.0
+    calibration_text_recognized: bool = False
     explicit_lead_confidences: dict[str, float] = field(default_factory=dict)
     inferred_lead_confidences: dict[str, float] = field(default_factory=dict)
     rhythm_strips: tuple[str, ...] = ()
@@ -84,6 +90,7 @@ class ReconstructionResult:
     warnings: tuple[str, ...]
     reason: str | None
     lead_waveforms: dict[str, np.ndarray] = field(default_factory=dict)
+    lead_regions: dict[str, LeadRegion] = field(default_factory=dict)
     lead_durations: dict[str, float] = field(default_factory=dict)
     lead_trace_confidences: dict[str, float] = field(default_factory=dict)
     lead_missing_segments: dict[str, tuple[tuple[float, float], ...]] = field(
@@ -259,6 +266,9 @@ def _inspection_from_result(result: ImageProcessingResult) -> ImageInspection:
             result.paper_speed_mm_s == 25.0
             and result.gain_mm_per_mv == 10.0
             and result.calibration_confidence >= 0.8
+            and result.grid.detected
+            and result.grid.pixels_per_mm is not None
+            and len(result.calibration_pulses) >= 3
         ),
         grid_detected=result.grid.detected,
         grid_spacing_pixels=tuple(
@@ -289,6 +299,11 @@ def _inspection_from_result(result: ImageProcessingResult) -> ImageInspection:
         detected_layout=result.detected_layout,
         boundary_corrected=result.boundary_corrected,
         calibration_confidence=result.calibration_confidence,
+        calibration_text_recognized=(
+            result.paper_speed_mm_s is not None
+            and result.gain_mm_per_mv is not None
+            and result.calibration_confidence >= 0.8
+        ),
         explicit_lead_confidences=dict(result.explicit_lead_confidences or {}),
         inferred_lead_confidences=dict(result.inferred_lead_confidences or {}),
         rhythm_strips=tuple(result.rhythm_strips),
@@ -331,10 +346,7 @@ def process_ecg_image_page(
                 500.0,
                 MODEL_LEADS,
                 ("mV",) * len(MODEL_LEADS),
-                calibration_confirmed=(
-                    inspection.calibration_confirmed
-                    and inspection.calibration_pulse_count >= 3
-                ),
+                calibration_confirmed=inspection.calibration_confirmed,
                 confidence=confidence,
             )
         except ValueError as exc:
@@ -382,7 +394,13 @@ def process_ecg_image_page(
             )
             reasons.append(grid_msg)
         if not inspection.calibration_confirmed:
-            reasons.append("paper speed and gain were not confirmed as 25 mm/s and 10 mm/mV")
+            if inspection.calibration_text_recognized:
+                reasons.append(
+                    "printed calibration metadata was recognized, but physical calibration "
+                    "was not confirmed by grid scale and at least three row-aligned pulses"
+                )
+            else:
+                reasons.append("paper speed and gain were not confirmed as 25 mm/s and 10 mm/mV")
         elif inspection.calibration_pulse_count < 3:
             reasons.append(
                 f"only {inspection.calibration_pulse_count} row-aligned 1 mV calibration pulses were confirmed"
@@ -408,6 +426,11 @@ def process_ecg_image_page(
         warnings=tuple(warnings),
         reason=reason,
         lead_waveforms=dict(result.lead_waveforms),
+        lead_regions={
+            region.lead: region
+            for region in result.lead_regions
+            if region.lead in MODEL_LEADS and region.label_source in {"OCR", "OCR-individual"}
+        },
         lead_durations=dict(result.lead_durations),
         lead_trace_confidences=dict(result.lead_trace_confidences),
         lead_missing_segments=dict(result.lead_missing_segments),
@@ -468,6 +491,7 @@ def inspection_as_dict(inspection: ImageInspection) -> dict[str, Any]:
         "paper_speed_mm_s": inspection.paper_speed_mm_s,
         "gain_mm_per_mv": inspection.gain_mm_per_mv,
         "calibration_confirmed": inspection.calibration_confirmed,
+        "calibration_text_recognized": inspection.calibration_text_recognized,
         "calibration_confidence": inspection.calibration_confidence,
         "grid_detected": inspection.grid_detected,
         "grid_spacing_pixels": list(inspection.grid_spacing_pixels),
