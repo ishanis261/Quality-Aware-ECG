@@ -50,11 +50,11 @@ units are reported and rejected rather than silently converted or normalized.
 ## Models and interpretation
 
 The dashboard loads the baseline XGBoost, both saved reliability-guided
-XGBoost artifacts, and the 1D CNN. A missing Random Forest artifact is reported
-as unavailable; it does not prevent other models from loading. The reliability
-models use the actual signal-derived reliability score and feature order
-recorded by the trained artifacts. CNN and XGBoost probability outputs are
-uncalibrated.
+XGBoost artifacts, and the 1D CNN. These are the four active model integrations;
+an older ignored Random Forest artifact in a local workspace is not loaded. The
+reliability models use the actual signal-derived reliability score and feature
+order recorded by the trained artifacts. CNN and XGBoost probability outputs
+are uncalibrated.
 
 Model labels are research outputs, not diagnoses. The research follow-up flags
 use the actual per-class threshold decisions from all four saved models. A

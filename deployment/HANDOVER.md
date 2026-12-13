@@ -41,16 +41,17 @@ confidence values.
 
 | Model | Artifact | Input |
 |---|---|---|
-| Random Forest | `saved_models/random_forest.joblib` | 183 numerical ECG features |
 | Baseline XGBoost | `saved_models/xgboost_model.joblib` | 183 numerical ECG features |
+| Reliability-guided XGBoost | `saved_models/reliability_guided_xgboost.joblib` | 183 numerical ECG features plus real `reliability_score` |
 | Full reliability-guided XGBoost | `saved_models/reliability_guided_xgboost_full.joblib` | 183 numerical ECG features plus real `reliability_score` |
 | 1D CNN | `saved_models/cnn_model.pt` | raw 12-lead waveform, 5000 samples at 500 Hz |
 
 The tabular joblib artifacts contain the authoritative `feature_names` list.
-The handover utility reads those lists at load time, validates that RF and
-baseline XGBoost match, and validates that the reliability model is the same
-order with `reliability_score` appended last. Do not alphabetically sort or
-otherwise reorder the feature columns.
+The handover utility reads those lists at load time, validates that both
+reliability models use the baseline feature order with `reliability_score`
+appended last. Do not alphabetically sort or otherwise reorder the feature
+columns. An older local Random Forest artifact is not part of this four-model
+bundle.
 
 ## Tabular input contract
 
@@ -85,10 +86,9 @@ the CNN.
 
 ## Thresholds
 
-RF, baseline XGBoost, and full reliability XGBoost thresholds are loaded from
-their saved reports at runtime:
+Baseline XGBoost and full reliability XGBoost thresholds are loaded from their
+saved reports at runtime:
 
-- RF: NORM 0.46, MI 0.36, STTC 0.34, HYP 0.28, CD 0.32
 - XGBoost: NORM 0.40, MI 0.50, STTC 0.62, HYP 0.52, CD 0.58
 - Full reliability XGBoost: NORM 0.46, MI 0.38, STTC 0.46, HYP 0.46, CD 0.52
 

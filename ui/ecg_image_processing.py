@@ -856,10 +856,14 @@ def _detect_document_grid(image: np.ndarray) -> GridMetrics:
     )
 
 
-def _ink_contrast(image: np.ndarray, pixels_per_mm: float = 4.0) -> np.ndarray:
+def _ink_contrast(image: np.ndarray, pixels_per_mm: float | None = 4.0) -> np.ndarray:
     """Suppress pink/red grids and uneven shadows to isolate dark ECG ink."""
     ink = np.max(image, axis=2)
-    k = max(9, int(round(pixels_per_mm * 2.5)) | 1)
+    k = (
+        max(9, int(round(pixels_per_mm * 2.5)) | 1)
+        if pixels_per_mm is not None
+        else max(9, int(round(min(ink.shape[:2]) * 0.007)) | 1)
+    )
     max_k = max(3, (min(ink.shape[:2]) // 2) | 1)
     k = min(k, max_k)
     if k % 2 == 0:
@@ -1604,9 +1608,9 @@ def digitize_lead_region(
 
 def _detect_waveform_row_baselines(
     image: np.ndarray,
-    pixels_per_mm: float,
+    pixels_per_mm: float | None,
 ) -> list[float]:
-    """Locate distinct horizontal ECG waveform rows when calibration pulses are obscured."""
+    """Locate waveform rows, using image-relative windows when scale is unknown."""
     h_img, w_img = image.shape[:2]
     y0, y1 = int(h_img * 0.10), int(h_img * 0.90)
     x0, x1 = int(w_img * 0.12), int(w_img * 0.92)
@@ -1615,11 +1619,16 @@ def _detect_waveform_row_baselines(
     contrast = _ink_contrast(image[y0:y1, x0:x1], pixels_per_mm).astype(np.float32)
     thresh = float(np.clip(np.percentile(contrast, 99) * 0.30, 36.0, 75.0))
     row_energy = (contrast >= thresh).mean(axis=1)
-    smooth_w = max(5, int(round(pixels_per_mm * 2.5)) | 1)
+    if pixels_per_mm is None:
+        # These are pixel-space grouping windows only. They do not establish paper scale.
+        smooth_w = max(5, int(round(h_img * 0.008)) | 1)
+        min_sep = max(12, int(round(h_img * 0.045)))
+    else:
+        smooth_w = max(5, int(round(pixels_per_mm * 2.5)) | 1)
+        min_sep = max(12, int(round(pixels_per_mm * 10.0)))
     kernel = np.ones(smooth_w, dtype=np.float32) / float(smooth_w)
     smoothed = np.convolve(row_energy, kernel, mode="same")
     floor = max(0.015, float(np.max(smoothed)) * 0.22)
-    min_sep = max(12, int(round(pixels_per_mm * 10.0)))
     peaks: list[int] = []
     for idx in range(1, len(smoothed) - 1):
         if smoothed[idx] >= floor and smoothed[idx] >= smoothed[idx - 1] and smoothed[idx] >= smoothed[idx + 1]:
@@ -1640,7 +1649,12 @@ def _assign_layout_regions(
     speed: float | None,
     waveform_baselines: Sequence[float] = (),
 ) -> tuple[str, list[LeadRegion], dict[str, float], dict[str, float], list[LeadRegion]]:
-    """Detect 3x4, 6x2, 12x1, or rhythm-strip layouts only with sufficient visual evidence."""
+    """Detect layout from calibrated anchors or image-space row and OCR evidence.
+
+    Image-space regions are returned without physical calibration so the UI can
+    show detected anatomy. Digitization remains guarded by physical scale and
+    paper calibration in ``analyze_ecg_image``.
+    """
     explicit_hits = [
         (lead, conf, box, src)
         for lead, conf, box, src in hits
@@ -1649,9 +1663,6 @@ def _assign_layout_regions(
     explicit_by_lead: dict[str, float] = {}
     for lead, conf, _, _ in explicit_hits:
         explicit_by_lead[lead] = max(explicit_by_lead.get(lead, 0.0), conf)
-
-    if not pixels_per_mm:
-        return "unconfirmed", [], explicit_by_lead, {}, []
 
     use_pulses = len(row_pulses) >= 3
     if use_pulses:
@@ -1766,8 +1777,11 @@ def _assign_layout_regions(
                 cells[(r_idx, 0)] = (expected, 0.45, "layout-inferred", None)
                 inferred_by_lead[expected] = 0.45
 
-    left_edge = int(image_width * 0.065)
-    right_edge = int(image_width * 0.94) - int(2 * pixels_per_mm)
+    layout_only = pixels_per_mm is None
+    left_edge = int(image_width * (0.065 if not layout_only else 0.02))
+    right_edge = int(image_width * (0.94 if not layout_only else 0.98)) - (
+        int(2 * pixels_per_mm) if pixels_per_mm else 0
+    )
     regions: list[LeadRegion] = []
     for r_idx, (baseline_y, px, pw) in enumerate(main_anchors):
         prev_gap = row_baselines[r_idx] - row_baselines[r_idx - 1] if r_idx else None
@@ -1779,6 +1793,8 @@ def _assign_layout_regions(
         gap_values = [v for v in (prev_gap, next_gap) if v is not None]
         half_height = int(
             max(12 * pixels_per_mm, (min(gap_values) if gap_values else 24 * pixels_per_mm) * 0.46)
+            if pixels_per_mm
+            else (min(gap_values) if gap_values else image_height * 0.12) * 0.46
         )
         y0 = max(0, int(baseline_y) - half_height)
         y1 = min(image_height, int(baseline_y) + half_height)
@@ -1788,25 +1804,35 @@ def _assign_layout_regions(
                 continue
             lead, label_conf, label_source, label_box = cell
             if col_count == 1:
-                x0 = max(px + pw + int(6 * pixels_per_mm), left_edge)
+                x0 = max(
+                    px + pw + int(6 * pixels_per_mm) if pixels_per_mm else left_edge,
+                    left_edge,
+                )
                 x1 = right_edge
             else:
                 col_step = image_width / col_count
                 base_x0 = (
-                    max(px + pw + int(6 * pixels_per_mm), left_edge)
+                    max(
+                        px + pw + int(6 * pixels_per_mm) if pixels_per_mm else left_edge,
+                        left_edge,
+                    )
                     if c_idx == 0
-                    else int(c_idx * col_step) + int(6 * pixels_per_mm)
+                    else int(c_idx * col_step) + (
+                        int(6 * pixels_per_mm) if pixels_per_mm else int(image_width * 0.02)
+                    )
                 )
                 x1 = (
                     right_edge
                     if c_idx == col_count - 1
-                    else int((c_idx + 1) * col_step) - int(2 * pixels_per_mm)
+                    else int((c_idx + 1) * col_step) - (
+                        int(2 * pixels_per_mm) if pixels_per_mm else int(image_width * 0.01)
+                    )
                 )
                 x0 = base_x0
             if (
                 label_box is not None
-                and label_box[0] < x0 + 25 * pixels_per_mm
-                and label_box[2] < x1 - 10 * pixels_per_mm
+                and label_box[0] < x0 + (25 * pixels_per_mm if pixels_per_mm else image_width * 0.10)
+                and label_box[2] < x1 - (10 * pixels_per_mm if pixels_per_mm else image_width * 0.02)
             ):
                 x0 = max(x0, int(np.ceil(label_box[2])) + 2)
             if x1 <= x0:
@@ -1823,7 +1849,9 @@ def _assign_layout_regions(
                     y_end=y1,
                     baseline_y=baseline_y,
                     duration_seconds=(
-                        (x1 - x0) / (pixels_per_mm * speed) if speed else 0.0
+                        (x1 - x0) / (pixels_per_mm * speed)
+                        if pixels_per_mm and speed
+                        else 0.0
                     ),
                     is_rhythm_strip=False,
                 )
@@ -1841,6 +1869,8 @@ def _assign_layout_regions(
         gap_values = [v for v in (prev_gap, next_gap) if v is not None]
         half_height = int(
             max(12 * pixels_per_mm, (min(gap_values) if gap_values else 24 * pixels_per_mm) * 0.46)
+            if pixels_per_mm
+            else (min(gap_values) if gap_values else image_height * 0.12) * 0.46
         )
         y0 = max(0, int(baseline_y) - half_height)
         y1 = min(image_height, int(baseline_y) + half_height)
@@ -1855,11 +1885,14 @@ def _assign_layout_regions(
         else:
             r_lead, r_conf, r_box = f"Rhythm {offset + 1}", 0.45, None
             r_source = "layout-inferred"
-        x0 = max(px + pw + int(6 * pixels_per_mm), left_edge)
+        x0 = max(
+            px + pw + int(6 * pixels_per_mm) if pixels_per_mm else left_edge,
+            left_edge,
+        )
         if (
             r_box is not None
-            and r_box[0] < x0 + 25 * pixels_per_mm
-            and r_box[2] < right_edge - 10 * pixels_per_mm
+            and r_box[0] < x0 + (25 * pixels_per_mm if pixels_per_mm else image_width * 0.10)
+            and r_box[2] < right_edge - (10 * pixels_per_mm if pixels_per_mm else image_width * 0.02)
         ):
             x0 = max(x0, int(np.ceil(r_box[2])) + 2)
         if right_edge > x0:
@@ -1875,7 +1908,9 @@ def _assign_layout_regions(
                     y_end=y1,
                     baseline_y=baseline_y,
                     duration_seconds=(
-                        (right_edge - x0) / (pixels_per_mm * speed) if speed else 0.0
+                        (right_edge - x0) / (pixels_per_mm * speed)
+                        if pixels_per_mm and speed
+                        else 0.0
                     ),
                     is_rhythm_strip=True,
                 )
@@ -2211,7 +2246,7 @@ def analyze_ecg_image(
     height, width = oriented.shape[:2]
     waveform_baselines = (
         _detect_waveform_row_baselines(oriented, grid.pixels_per_mm)
-        if grid.pixels_per_mm is not None and len(pulses) < 3
+        if len(pulses) < 3
         else []
     )
     detected_layout, regions, explicit_by_lead, inferred_by_lead, rhythm_regions = (

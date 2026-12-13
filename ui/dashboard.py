@@ -59,7 +59,6 @@ MODEL_LABELS = {
     "reliability_guided_xgboost": "Reliability-guided XGBoost",
     "reliability_guided_xgboost_full": "Reliability-guided XGBoost · full",
     "cnn": "1D convolutional neural network",
-    "random_forest": "Random Forest",
 }
 EVALUATION_REPORTS = (
     ("Baseline XGBoost", "xgboost_report.json"),

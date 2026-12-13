@@ -30,6 +30,7 @@ from ui.ecg_image_processing import (
     OCRSpan,
     PulseDetection,
     _assign_layout_regions,
+    _detect_waveform_row_baselines,
     _estimate_and_deskew,
     _explicit_lead_hits,
     correct_document_perspective,
@@ -555,6 +556,55 @@ class ECGImageDocumentTests(unittest.TestCase):
         self.assertEqual(processing.inspection.detected_layout, "unconfirmed")
         self.assertEqual(processing.inspection.inferred_leads, ())
         self.assertIsNone(processing.reconstruction.signal)
+
+    def test_uncalibrated_six_by_two_layout_exposes_regions_without_digitizing(self) -> None:
+        width, height = 1600, 1200
+        image = np.full((height, width, 3), 255, dtype=np.uint8)
+        for row, baseline in enumerate(150 + row * 170 for row in range(6)):
+            xs = np.arange(100, 1500)
+            ys = baseline - np.round(_ecg_wave(xs - 100, 35.0)).astype(int)
+            points = np.column_stack((xs, ys)).astype(np.int32)
+            cv2.polylines(image, [points], False, (0, 0, 0), thickness=2)
+        row_baselines = _detect_waveform_row_baselines(image, pixels_per_mm=None)
+        self.assertEqual(len(row_baselines), 6)
+        limb_leads = ("I", "II", "III", "AVR", "AVL", "AVF")
+        chest_leads = ("V1", "V2", "V3", "V4", "V5", "V6")
+        hits = []
+        for row, baseline in enumerate(row_baselines):
+            hits.append(
+                (
+                    limb_leads[row],
+                    0.98,
+                    (100.0, baseline - 34.0, 160.0, baseline - 8.0),
+                    "page",
+                )
+            )
+            hits.append(
+                (
+                    chest_leads[row],
+                    0.99,
+                    (880.0, baseline - 34.0, 930.0, baseline - 8.0),
+                    "page",
+                )
+            )
+
+        layout, regions, explicit, inferred, rhythm = _assign_layout_regions(
+            hits,
+            [],
+            width,
+            height,
+            pixels_per_mm=None,
+            speed=None,
+            waveform_baselines=row_baselines,
+        )
+
+        self.assertEqual(layout, "6x2")
+        self.assertEqual(len(regions), 12)
+        self.assertEqual(set(explicit), set(MODEL_LEADS))
+        self.assertEqual(inferred, {})
+        self.assertEqual(rhythm, [])
+        self.assertTrue(all(region.duration_seconds == 0.0 for region in regions))
+        self.assertTrue(all(0 <= region.x_start < region.x_end <= width for region in regions))
 
     def test_crop_orientation_and_diagnostic_expander_in_apptest(self) -> None:
         short_image = _synthetic_ecg_image(width=1520)
