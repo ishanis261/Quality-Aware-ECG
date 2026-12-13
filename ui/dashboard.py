@@ -47,7 +47,12 @@ from ui.ecg_image_loader import (
 from ui.ecg_image_processing import LeadRegion, digitize_lead_region
 from ui.report_exports import build_pdf_report, build_png_summary, build_waveform_png
 from ui.single_lead_image_page import render_single_lead_image_page
-from ui.package_image_results import render_package_image_results
+from ui.ecg_printed_report import extract_printed_ecg_report, printed_report_as_dict
+from ui.package_image_results import (
+    matching_package_output,
+    render_package_image_results,
+    render_printed_ecg_report_sections,
+)
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 MODEL_CONFIG_PATH = PROJECT_ROOT / "deployment" / "model_config.json"
@@ -93,17 +98,17 @@ MODEL_STATUS_KEYS = {
 
 
 def _apply_dashboard_styles() -> None:
-    """Apply the warm rose visual system used throughout the ECG workspace."""
+    """Apply the neutral visual system used throughout the ECG workspace."""
     st.html(
         """
         <style>
         [data-testid="stAppViewContainer"] {
-            background: radial-gradient(ellipse at 88% 0%, rgba(184, 50, 90, 0.055), transparent 38%), var(--background-color);
+            background: var(--background-color);
         }
-        [data-testid="stHeader"] { background: rgba(255, 245, 247, 0.88); border-bottom: 1px solid rgba(184, 50, 90, 0.08); }
-        [data-testid="stSidebar"] { border-right: 1px solid #f1dce3; background: #fff0f4; }
+        [data-testid="stHeader"] { background: rgba(255, 255, 255, 0.94); border-bottom: 1px solid #d8e0e5; }
+        [data-testid="stSidebar"] { border-right: 1px solid #d8e0e5; background: #f2f5f7; }
         [data-testid="stSidebar"] [data-testid="stRadio"] label { border-radius: 8px; padding: 0.38rem 0.5rem; margin: 0.12rem 0; }
-        [data-testid="stSidebar"] [data-testid="stRadio"] label::before { display: inline-block; width: 1.55rem; color: #9e294c; font-size: 1rem; font-weight: 650; text-align: center; }
+        [data-testid="stSidebar"] [data-testid="stRadio"] label::before { display: inline-block; width: 1.55rem; color: #3b6970; font-size: 1rem; font-weight: 650; text-align: center; }
         [data-testid="stSidebar"] [data-testid="stRadio"] label:nth-of-type(1)::before { content: "⌂"; }
         [data-testid="stSidebar"] [data-testid="stRadio"] label:nth-of-type(2)::before { content: "∿"; }
         [data-testid="stSidebar"] [data-testid="stRadio"] label:nth-of-type(3)::before { content: "✓"; }
@@ -111,18 +116,18 @@ def _apply_dashboard_styles() -> None:
         [data-testid="stSidebar"] [data-testid="stRadio"] label:nth-of-type(5)::before { content: "▤"; }
         [data-testid="stSidebar"] [data-testid="stRadio"] label:nth-of-type(6)::before { content: "⚙"; }
         [data-testid="stSidebar"] [data-testid="stRadio"] label:nth-of-type(7)::before { content: "▥"; }
-        [data-testid="stSidebar"] [data-testid="stRadio"] label:has(input:checked) { background: #fce8ef; color: #9e294c; font-weight: 650; }
+        [data-testid="stSidebar"] [data-testid="stRadio"] label:has(input:checked) { background: #e4eeee; color: #315d63; font-weight: 650; }
         [data-testid="stMainBlockContainer"] { max-width: 1480px; padding-top: 2rem; }
-        [data-testid="stVerticalBlockBorderWrapper"] { border-color: #f0dbe2 !important; background: #fffbfc; box-shadow: 0 5px 18px rgba(83, 37, 54, 0.045); }
-        [class*="st-key-app_hero"] { border: 1px solid #f0d4de; border-radius: 14px; box-shadow: 0 8px 24px rgba(83, 37, 54, 0.055); background: linear-gradient(118deg, #fffbfc, #fff4f7); }
-        [class*="st-key-upload_ecg_hero_card"] { border: 1.5px solid #e9b9c9; border-radius: 14px; box-shadow: 0 10px 26px rgba(83, 37, 54, 0.075); background: #fffbfc; }
-        [class*="st-key-upload_ecg_hero_card"] [data-testid="stFileUploaderDropzone"] { border: 2px dashed #d989a2; border-radius: 10px; padding: 1.15rem 1.1rem; background: #fff5f7; }
+        [data-testid="stVerticalBlockBorderWrapper"] { border-color: #d8e0e5 !important; background: #ffffff; box-shadow: 0 3px 12px rgba(35, 54, 63, 0.035); }
+        [class*="st-key-app_hero"] { border: 1px solid #d8e0e5; border-radius: 14px; box-shadow: 0 5px 16px rgba(35, 54, 63, 0.04); background: #ffffff; }
+        [class*="st-key-upload_ecg_hero_card"] { border: 1.5px solid #c9d5da; border-radius: 14px; box-shadow: 0 6px 18px rgba(35, 54, 63, 0.05); background: #ffffff; }
+        [class*="st-key-upload_ecg_hero_card"] [data-testid="stFileUploaderDropzone"] { border: 2px dashed #9aadb5; border-radius: 10px; padding: 1.15rem 1.1rem; background: #f7f9fa; }
         [class*="st-key-analysis_card"], [class*="st-key-dashboard_card"], [class*="st-key-output_card"] { border-radius: 12px; }
-        div.stButton > button[kind="primary"] { box-shadow: 0 4px 12px rgba(184, 50, 90, 0.15); font-weight: 650; }
-        [data-testid="stMetric"] { background: #fff7f9; border: 1px solid #f2dfe5; border-radius: 10px; padding: 0.75rem; }
-        [data-testid="stMetricLabel"] { color: #756b73; }
+        div.stButton > button[kind="primary"] { box-shadow: 0 3px 9px rgba(49, 93, 99, 0.14); font-weight: 650; }
+        [data-testid="stMetric"] { background: #ffffff; border: 1px solid #e0e6e9; border-radius: 10px; padding: 0.75rem; }
+        [data-testid="stMetricLabel"] { color: #586970; }
         [data-testid="stAlert"] { border-radius: 9px; }
-        [data-testid="stFileUploaderDropzoneInstructions"] small { color: #756b73; }
+        [data-testid="stFileUploaderDropzoneInstructions"] small { color: #586970; }
         @media (max-width: 900px) { [data-testid="stMainBlockContainer"] { padding-top: 1rem; } }
         </style>
         """
@@ -276,12 +281,89 @@ def _quality_band_label(score: float | None, *, complete: bool = True) -> str:
     if not complete:
         return "Incomplete"
     if score is None or not math.isfinite(score):
-        return "Poor"
+        return "Low"
     if score >= 0.75:
-        return "Good"
+        return "High"
     if score >= 0.50:
         return "Moderate"
-    return "Poor"
+    return "Low"
+
+
+def _analysis_time_label() -> str:
+    value = st.session_state.get("analysis_completed_at")
+    if isinstance(value, str):
+        try:
+            return datetime.fromisoformat(value).astimezone().strftime(
+                "%d %b %Y, %H:%M %Z"
+            )
+        except ValueError:
+            return value
+    return "Not recorded"
+
+
+def _digital_reliability_explanation(analysis: ECGAnalysis) -> str:
+    lead_scores = analysis.lead_reliability
+    score_column = "normalized_lead_reliability_score"
+    if {"lead", score_column}.issubset(lead_scores.columns):
+        low_leads = lead_scores.loc[
+            pd.to_numeric(lead_scores[score_column], errors="coerce")
+            < RELIABILITY_CAUTION_BOUNDARY,
+            "lead",
+        ].astype(str).tolist()
+        if low_leads:
+            reason = "Lower reliability is associated with these leads: " + ", ".join(
+                low_leads
+            ) + ". Review their signal-quality details."
+        elif analysis.reliability_score < 0.75:
+            reason = (
+                "The record-level score is below the high-reliability band; "
+                "review per-lead signal quality and feature reliability."
+            )
+        else:
+            reason = "No lead is below the existing caution threshold."
+    else:
+        reason = "Review per-lead signal quality and feature reliability for context."
+    return (
+        f"{reason} This score reflects signal and feature reliability, "
+        "not diagnostic confidence or cardiac health."
+    )
+
+
+def _image_reliability_label(processing: ECGImagePageProcessing) -> str:
+    reconstruction = processing.reconstruction
+    if reconstruction.signal is None:
+        return "Limited · incomplete reconstruction"
+    if not processing.inspection.calibration_confirmed:
+        return "Review required · calibration unverified"
+    if reconstruction.warnings:
+        return "Review recommended · extraction warnings"
+    return "Technical extraction complete"
+
+
+def _image_reliability_reasons(processing: ECGImagePageProcessing) -> str:
+    reasons = []
+    if not processing.inspection.calibration_confirmed:
+        reasons.append("Physical image calibration is unverified.")
+    if processing.reconstruction.signal is None:
+        reasons.append(
+            "A complete 10-second, 12-lead reconstruction was not validated; "
+            "automated model analysis is disabled."
+        )
+    short_leads = [
+        lead
+        for lead, duration in processing.reconstruction.lead_durations.items()
+        if 0 < duration < 10.0
+    ]
+    if short_leads:
+        reasons.append(
+            "Short strips (<10 seconds): " + ", ".join(short_leads) + "."
+        )
+    if not reasons:
+        reasons.append(
+            "Image-extraction status is qualitative; no numerical confidence "
+            "percentage is calculated."
+        )
+    return " ".join(dict.fromkeys(reasons))
 
 
 def _estimate_cardiac_axis_deg(analysis: ECGAnalysis) -> tuple[float | None, str]:
@@ -718,7 +800,7 @@ def _render_image_processing_results(
                         y=waveform,
                         mode="lines",
                         connectgaps=False,
-                        line={"color": "#B8325A", "width": 1.4},
+                        line={"color": "#315D63", "width": 1.4},
                     )
                 )
                 waveform_figure.update_layout(
@@ -841,6 +923,180 @@ def _pil_to_png_bytes(image: Any) -> bytes | None:
     return buf.getvalue()
 
 
+def _render_image_clinical_summary(
+    processing: ECGImagePageProcessing,
+    printed_report: Any,
+    analysis: ECGAnalysis | None,
+    predictions: dict[str, Any] | None,
+) -> None:
+    record_name = str(st.session_state.get("analysis_record_name", "Uploaded ECG image"))
+    st.header("Clinical Review Summary", icon=":material/health_and_safety:")
+    with st.container(border=True, key="image_clinical_review_summary"):
+        st.subheader(record_name, anchor=False)
+        st.caption(
+            f"Uploaded ECG image/PDF · Analysis date: {_analysis_time_label()}"
+        )
+        recon = processing.reconstruction
+        summary_cols = st.columns(3)
+        summary_cols[0].metric(
+            "Image-extraction reliability",
+            _image_reliability_label(processing),
+            border=True,
+        )
+        summary_cols[1].metric(
+            "Lead reconstruction",
+            f"{len(recon.lead_waveforms)} / 12 leads",
+            border=True,
+        )
+        summary_cols[2].metric(
+            "Research model pathway",
+            "Available" if predictions is not None else "Unavailable",
+            border=True,
+        )
+        st.caption(
+            _image_reliability_reasons(processing)
+            + " Image-extraction reliability is qualitative; no percentage is reported. "
+            "It is not a measure of diagnostic confidence."
+        )
+
+    if printed_report is not None:
+        metadata_fields = [
+            field
+            for field in printed_report.patient_metadata
+            if field.status == "extracted_unconfirmed"
+        ]
+        if metadata_fields:
+            st.markdown("**Report metadata · OCR-extracted**")
+            with st.container(horizontal=True):
+                for field in metadata_fields:
+                    confidence = (
+                        f" · OCR {field.confidence:.0%}"
+                        if field.confidence is not None
+                        else ""
+                    )
+                    st.caption(f"{field.label}: {field.value}{confidence}")
+        else:
+            st.caption("Patient/report metadata: unavailable from printed OCR.")
+
+        st.subheader("Printed report measurements (OCR-extracted)", anchor=False)
+        printed_fields = (
+            printed_report.printed_hr,
+            printed_report.printed_pr,
+            printed_report.printed_qrs,
+            printed_report.printed_qt_qtc,
+            printed_report.printed_axes,
+            printed_report.printed_paper_speed,
+            printed_report.printed_gain,
+        )
+        with st.grid("auto", min_column_width=165, gap="small"):
+            for field in printed_fields:
+                with st.container(border=True):
+                    st.metric(field.label, field.value)
+                    confidence = (
+                        f"OCR confidence {field.confidence:.0%}"
+                        if field.confidence is not None
+                        else "OCR confidence unavailable"
+                    )
+                    st.caption(
+                        f"OCR-extracted · {confidence}"
+                        if field.status == "extracted_unconfirmed"
+                        else field.reason or "Unavailable from printed report OCR."
+                    )
+
+        interpretation = printed_report.printed_interpretation
+        st.markdown("**Printed machine interpretation · OCR-extracted and unverified**")
+        if interpretation.status == "extracted_unconfirmed":
+            confidence = (
+                f" · OCR confidence {interpretation.confidence:.0%}"
+                if interpretation.confidence is not None
+                else ""
+            )
+            st.info(
+                f"{interpretation.value}{confidence}\n\n"
+                "This is text read from the printed report only—not a model prediction "
+                "or an independently confirmed diagnosis."
+            )
+        else:
+            st.caption(
+                "Unavailable — "
+                + (
+                    interpretation.reason
+                    or "No interpretation text was confidently recognized."
+                )
+            )
+
+    if analysis is not None:
+        waveform_summary = _summary_features(analysis)
+        st.subheader(
+            "Waveform-derived measurements · calculated independently",
+            anchor=False,
+        )
+        _render_metric_cards(
+            waveform_summary,
+            (
+                ("Heart rate", "heart_rate_bpm", "bpm"),
+                ("RR interval", "rr_interval_ms", "ms"),
+                ("PR interval", "pr_interval_ms", "ms"),
+                ("QRS duration", "qrs_duration_ms", "ms"),
+                ("QT interval", "qt_interval_ms", "ms"),
+                ("QTc", "qtc_bazett_ms", "ms"),
+                ("Cardiac axis", "cardiac_axis_deg", "°"),
+            ),
+        )
+        st.caption(
+            "These values are calculated from the extracted signal; they are separate "
+            "from measurements printed on the report. ST is unavailable in this workflow."
+        )
+    else:
+        st.subheader("Waveform-derived analysis", anchor=False)
+        st.info(
+            "Unavailable — complete, validated 10-second 12-lead reconstruction was not achieved. "
+            "Short image-derived signals are not sent to the trained models."
+        )
+        st.caption(
+            "Waveform PR, QRS, QT, QTc, and ST measurements remain unavailable; "
+            "no waveform measurements are inferred from incomplete image strips."
+        )
+
+    nav_cols = st.columns(2, gap="small")
+    nav_cols[0].button(
+        "Detailed ECG analysis",
+        on_click=_navigate_to_page,
+        args=("ECG Analysis",),
+        width="stretch",
+    )
+    nav_cols[1].button(
+        "Lead quality",
+        on_click=_navigate_to_page,
+        args=("Signal Quality",),
+        width="stretch",
+    )
+
+    with st.expander("Technical Extraction Audit", expanded=False):
+        if printed_report is not None:
+            render_printed_ecg_report_sections(
+                printed_report,
+                key_prefix="dashboard_image_audit",
+            )
+        st.markdown("**Image inspection and reconstruction diagnostics**")
+        st.json(inspection_as_dict(processing.inspection))
+        if processing.reconstruction.reason:
+            st.markdown("**Full reconstruction validation reason**")
+            st.code(processing.reconstruction.reason)
+        if processing.reconstruction.warnings:
+            st.markdown("**Reconstruction warnings**")
+            st.write(list(processing.reconstruction.warnings))
+        if processing.diagnostic_images:
+            with st.grid("auto", min_column_width=220, gap="small"):
+                for name, image in processing.diagnostic_images.items():
+                    st.image(
+                        image,
+                        caption=name.replace("_", " ").title(),
+                        alt=f"ECG image extraction diagnostic: {name}",
+                        width="stretch",
+                    )
+
+
 def _render_doctor_dashboard(
     analysis: ECGAnalysis | None,
     predictions: dict[str, Any] | None,
@@ -883,10 +1139,10 @@ def _render_doctor_dashboard(
             is_image_or_pdf = suffix in {".png", ".jpg", ".jpeg", ".pdf"}
             csv_sampling_rate = 500.0
 
-            info_cols = st.columns(4)
-            info_cols[0].metric("File", source_name, border=True)
-            info_cols[1].metric("Format", suffix.lstrip(".").upper(), border=True)
-            info_cols[2].metric("File size", _format_file_size(len(file_contents)), border=True)
+            st.caption(
+                f"File: {source_name} · Format: {suffix.lstrip('.').upper()} · "
+                f"Size: {_format_file_size(len(file_contents))}"
+            )
 
             prepared_page: ECGImagePage | None = None
             cropped_pil = None
@@ -897,7 +1153,7 @@ def _render_doctor_dashboard(
             input_valid = suffix in {".npz", ".csv"}
 
             if suffix == ".csv":
-                info_cols[3].metric("Expected signal", "5000 × 12 rows", border=True)
+                st.caption("Expected signal: 5,000 samples × 12 leads.")
                 csv_sampling_rate = st.number_input(
                     "CSV sampling rate (Hz)",
                     min_value=1.0,
@@ -906,12 +1162,11 @@ def _render_doctor_dashboard(
                     key="uploaded_csv_sampling_rate",
                 )
             elif suffix == ".npz":
-                info_cols[3].metric("Required keys", "raw_signal, fs, leads, mV", border=True)
+                st.caption("Required fields: raw_signal, sampling rate, lead names, and physical mV units.")
             else:
                 try:
                     image_document = load_ecg_image_document(file_contents, source_name)
                 except ValueError as exc:
-                    info_cols[3].metric("Status", "Invalid file", border=True)
                     st.error(f"Could not read uploaded ECG document: {exc}")
                 else:
                     if len(image_document.pages) > 1:
@@ -928,14 +1183,13 @@ def _render_doctor_dashboard(
                         for page in image_document.pages
                         if page.page_number == selected_page_number
                     )
-                    info_cols[3].metric(
-                        "Pages / Resolution" if suffix == ".pdf" else "Resolution",
+                    st.caption(
                         (
-                            f"{len(image_document.pages)} page(s) · {image_page.image.width}×{image_page.image.height}"
+                            f"Pages / resolution: {len(image_document.pages)} page(s) · "
+                            f"{image_page.image.width} × {image_page.image.height} px"
                             if suffix == ".pdf"
-                            else f"{image_page.image.width}×{image_page.image.height} px"
-                        ),
-                        border=True,
+                            else f"Resolution: {image_page.image.width} × {image_page.image.height} px"
+                        )
                     )
 
                     rot_map = {"0°": 0, "90°": 90, "180°": 180, "270°": 270, "Auto": None}
@@ -1060,7 +1314,16 @@ def _render_doctor_dashboard(
                                 prepared_page,
                                 manual_rotation_degrees=manual_angle,
                             )
+                            printed_report = extract_printed_ecg_report(
+                                prepared_page.image,
+                                ocr_spans=processing.inspection.ocr_spans,
+                                ocr_text=processing.inspection.ocr_text,
+                                embedded_text=prepared_page.embedded_text,
+                                rotation_degrees=processing.inspection.orientation_degrees,
+                                run_targeted_ocr=True,
+                            )
                             st.session_state["ecg_image_processing"] = processing
+                            st.session_state["ecg_printed_report"] = printed_report
                             st.session_state["ecg_image_processing_key"] = source_key
                             st.session_state["ecg_package_source_sha256"] = digest
                             st.session_state["ecg_source_original_image"] = image_page.image.copy()
@@ -1069,6 +1332,9 @@ def _render_doctor_dashboard(
                             st.session_state["analysis_record_name"] = source_name
                             st.session_state["analysis_record_id"] = record_id
                             st.session_state["analysis_source_key"] = source_key
+                            st.session_state["analysis_completed_at"] = (
+                                datetime.now().astimezone().isoformat(timespec="seconds")
+                            )
 
                             if processing.reconstruction.signal is None:
                                 st.session_state["ecg_analysis"] = None
@@ -1077,6 +1343,7 @@ def _render_doctor_dashboard(
                                     "source": "Uploaded ECG image/PDF",
                                     "filename": source_name,
                                     "image_reconstruction": inspection_as_dict(processing.inspection),
+                                    "printed_ocr_report": printed_report_as_dict(printed_report),
                                 }
                                 progress.progress(
                                     100,
@@ -1110,6 +1377,7 @@ def _render_doctor_dashboard(
                                     "source": "Uploaded ECG image/PDF",
                                     "filename": source_name,
                                     "image_reconstruction": ins_dict,
+                                    "printed_ocr_report": printed_report_as_dict(printed_report),
                                 }
                                 progress.progress(100, text="Analysis complete.")
                                 status.update(label="ECG analysis complete", state="complete")
@@ -1137,6 +1405,7 @@ def _render_doctor_dashboard(
                                 reliability_score=new_analysis.reliability_score,
                             )
                             st.session_state["ecg_image_processing"] = None
+                            st.session_state["ecg_printed_report"] = None
                             st.session_state["ecg_package_source_sha256"] = None
                             st.session_state["ecg_source_original_image"] = None
                             st.session_state["ecg_source_preview_image"] = None
@@ -1150,6 +1419,9 @@ def _render_doctor_dashboard(
                                 "source": "Uploaded digital ECG",
                                 "filename": source_name,
                             }
+                            st.session_state["analysis_completed_at"] = (
+                                datetime.now().astimezone().isoformat(timespec="seconds")
+                            )
                             progress.progress(100, text="Analysis complete.")
                             status.update(label="ECG analysis complete", state="complete")
                     except (
@@ -1169,61 +1441,72 @@ def _render_doctor_dashboard(
     active_analysis: ECGAnalysis | None = st.session_state.get("ecg_analysis")
     active_preds: dict[str, Any] | None = st.session_state.get("ecg_predictions")
 
-    if img_proc is not None and img_proc.reconstruction.signal is None:
-        st.error(
-            img_proc.reconstruction.reason
-            or "Automated analysis could not run because complete 10-second 12-lead digitization failed."
-        )
-        render_package_image_results(
+    if img_proc is not None:
+        printed_report = st.session_state.get("ecg_printed_report")
+        pkg_rendered = render_package_image_results(
             st.session_state.get("ecg_package_source_sha256"),
             st.session_state.get("ecg_source_original_image")
             or st.session_state.get("ecg_source_preview_image"),
+            processing=img_proc,
+            printed_report=printed_report,
+            source_name=str(st.session_state.get("analysis_record_name", "")),
+            key_prefix="dash",
+            analysis_time=str(st.session_state.get("analysis_completed_at", "")),
         )
+        if not pkg_rendered:
+            _render_image_clinical_summary(
+                img_proc,
+                printed_report,
+                active_analysis,
+                active_preds,
+            )
         short_durations = [
             f"{lead}: {dur:.2f} s"
             for lead, dur in img_proc.inspection.lead_durations.items()
             if 0 < dur < 10.0
         ]
-        if short_durations:
+        if short_durations and img_proc.reconstruction.signal is None:
             st.warning(
                 "Detected lead strip durations are shorter than the 10-second recording "
                 "required by the saved models. Short strips are never repeated or artificially extended.",
                 title="Insufficient strip duration",
             )
-        nav_cols = st.columns(2, gap="small")
-        nav_cols[0].button(
-            "Inspect ECG & extracted traces",
-            on_click=_navigate_to_page,
-            args=("ECG Analysis",),
-            width="stretch",
-        )
-        nav_cols[1].button(
-            "View signal quality & gaps",
-            on_click=_navigate_to_page,
-            args=("Signal Quality",),
-            width="stretch",
-        )
     elif active_analysis is not None and active_preds is not None:
         summary = _summary_features(active_analysis)
         assessment = _assessment_for_analysis(active_analysis, active_preds)
         quality_label = _quality_band_label(active_analysis.reliability_score, complete=True)
-        latest_col, recent_col = st.columns([1.7, 1], gap="large")
-        with latest_col:
-            with st.container(border=True, key="dashboard_card"):
-                st.subheader("Latest analysis", anchor=False)
-                st.caption(st.session_state.get("analysis_record_name", "ECG record"))
-                kpi_cols = st.columns(4)
-                hr = summary["heart_rate_bpm"]
-                qtc = summary["qtc_bazett_ms"]
-                kpi_cols[0].metric("Heart rate", f"{hr:.1f} bpm" if hr is not None else "Unavailable", border=True)
-                kpi_cols[1].metric("QTc (Bazett)", f"{qtc:.1f} ms" if qtc is not None else "Unavailable", border=True)
-                kpi_cols[2].metric(
-                    "Signal quality",
-                    f"{quality_label} ({active_analysis.reliability_score:.2f})",
+        with st.container(border=True, key="dashboard_clinical_summary"):
+            st.header("Clinical Review Summary", icon=":material/health_and_safety:")
+            st.subheader(
+                st.session_state.get("analysis_record_name", "ECG record"),
+                anchor=False,
+            )
+            st.caption(
+                "Digital ECG recording"
+                + f" · Analysis date: {_analysis_time_label()}"
+            )
+            with st.container(horizontal=True):
+                st.metric(
+                    "Heart rate",
+                    f"{summary['heart_rate_bpm']:.1f} bpm"
+                    if summary["heart_rate_bpm"] is not None
+                    else "Unavailable",
                     border=True,
                 )
-                kpi_cols[3].metric(
-                    "Summary status",
+                st.metric(
+                    "QTc (Bazett)",
+                    f"{summary['qtc_bazett_ms']:.1f} ms"
+                    if summary["qtc_bazett_ms"] is not None
+                    else "Unavailable",
+                    border=True,
+                )
+                st.metric(
+                    "Signal and feature reliability",
+                    f"{quality_label} · {active_analysis.reliability_score:.2f} / 1.00",
+                    border=True,
+                )
+                st.metric(
+                    "Research model screen",
                     "Inconclusive"
                     if assessment["category"] == "Inconclusive"
                     else "Review flag"
@@ -1231,27 +1514,26 @@ def _render_doctor_dashboard(
                     else "No flag",
                     border=True,
                 )
-                btn_cols = st.columns(4, gap="small")
-                btn_cols[0].button("ECG Analysis", on_click=_navigate_to_page, args=("ECG Analysis",), width="stretch")
-                btn_cols[1].button("Signal Quality", on_click=_navigate_to_page, args=("Signal Quality",), width="stretch")
-                btn_cols[2].button("Clinical Summary", on_click=_navigate_to_page, args=("Clinical Summary",), width="stretch")
-                btn_cols[3].button("Reports", on_click=_navigate_to_page, args=("Reports",), width="stretch")
-        with recent_col:
-            with st.container(border=True):
-                st.subheader("Recent ECG records", anchor=False)
-                st.markdown("**Current session**")
-                st.write(st.session_state.get("analysis_record_name", "ECG record"))
-                st.caption("No earlier records are stored in this session.")
+            st.caption(_digital_reliability_explanation(active_analysis))
+            st.caption(
+                "The model screen is a research output, not a diagnosis or clinical risk estimate."
+            )
+            btn_cols = st.columns(4, gap="small")
+            btn_cols[0].button("ECG Analysis", on_click=_navigate_to_page, args=("ECG Analysis",), width="stretch")
+            btn_cols[1].button("Signal Quality", on_click=_navigate_to_page, args=("Signal Quality",), width="stretch")
+            btn_cols[2].button("Clinical Summary", on_click=_navigate_to_page, args=("Clinical Summary",), width="stretch")
+            btn_cols[3].button("Reports", on_click=_navigate_to_page, args=("Reports",), width="stretch")
+        with st.container(border=True):
+            st.subheader("Recent ECG records", anchor=False)
+            st.write(st.session_state.get("analysis_record_name", "ECG record"))
+            st.caption("No earlier records are stored in this session.")
     else:
-        empty_col, history_col = st.columns([1.7, 1], gap="large")
-        with empty_col:
-            with st.container(border=True, key="dashboard_card"):
-                st.subheader("Latest analysis", anchor=False)
-                st.info("No ECG has been analyzed in this session yet. Upload a recording above to begin.")
-        with history_col:
-            with st.container(border=True):
-                st.subheader("Recent ECG records", anchor=False)
-                st.caption("No earlier records are available in this session.")
+        with st.container(border=True, key="dashboard_card"):
+            st.header("Clinical Review Summary", icon=":material/health_and_safety:")
+            st.info("No ECG has been analyzed in this session yet. Upload a recording above to begin.")
+        with st.container(border=True):
+            st.subheader("Recent ECG records", anchor=False)
+            st.caption("No earlier records are available in this session.")
 
 
 def _render_research_tools_page(
@@ -1309,6 +1591,7 @@ def _render_research_tools_page(
                         st.error(f"Could not analyze local NPZ: {exc}")
                     else:
                         st.session_state["ecg_image_processing"] = None
+                        st.session_state["ecg_printed_report"] = None
                         st.session_state["ecg_package_source_sha256"] = None
                         st.session_state["ecg_source_original_image"] = None
                         st.session_state["ecg_source_preview_image"] = None
@@ -1321,6 +1604,9 @@ def _render_research_tools_page(
                             "source": "Local processed NPZ",
                             "filename": selected_path.name,
                         }
+                        st.session_state["analysis_completed_at"] = (
+                            datetime.now().astimezone().isoformat(timespec="seconds")
+                        )
                         st.success("Local NPZ analysis complete.")
         else:
             try:
@@ -1398,6 +1684,7 @@ def _render_research_tools_page(
                                 st.error(f"PTB-XL analysis failed: {exc}")
                             else:
                                 st.session_state["ecg_image_processing"] = None
+                                st.session_state["ecg_printed_report"] = None
                                 st.session_state["ecg_package_source_sha256"] = None
                                 st.session_state["ecg_source_original_image"] = None
                                 st.session_state["ecg_source_preview_image"] = None
@@ -1410,6 +1697,9 @@ def _render_research_tools_page(
                                     **selected_ptbxl_row.to_dict(),
                                     "source": "PTB-XL record",
                                 }
+                                st.session_state["analysis_completed_at"] = (
+                                    datetime.now().astimezone().isoformat(timespec="seconds")
+                                )
                                 st.success("PTB-XL analysis complete.")
     elif tool_tab == "Detailed Features":
         _render_feature_analysis(analysis)
@@ -1438,12 +1728,30 @@ def _render_ecg_analysis_page(analysis: ECGAnalysis | None) -> None:
     img_proc: ECGImagePageProcessing | None = st.session_state.get("ecg_image_processing")
     src_img = st.session_state.get("ecg_source_preview_image")
     original_upload = st.session_state.get("ecg_source_original_image") or src_img
+    package_sha = st.session_state.get("ecg_package_source_sha256")
+    printed_report = st.session_state.get("ecg_printed_report")
 
     if analysis is None and img_proc is None:
         _render_empty_analysis_state()
         return
 
     if analysis is None and img_proc is not None:
+        if matching_package_output(package_sha):
+            render_package_image_results(
+                package_sha,
+                original_upload,
+                processing=img_proc,
+                printed_report=printed_report,
+                source_name=str(st.session_state.get("analysis_record_name", "")),
+                key_prefix="analysis",
+            )
+            with st.expander("10-second model pipeline validation log", expanded=False):
+                st.warning(
+                    img_proc.reconstruction.reason or "10-second 12-lead model validation failed.",
+                    title="Model pipeline status",
+                )
+            return
+
         inspection = img_proc.inspection
         reconstruction = img_proc.reconstruction
         original_image = src_img or img_proc.enhanced_image
@@ -1517,9 +1825,8 @@ def _render_ecg_analysis_page(analysis: ECGAnalysis | None) -> None:
             alt="ECG measurements unavailable from incomplete image digitization",
         )
         st.info("Automated 12-lead model inference unavailable for this image.")
-        render_package_image_results(
-            st.session_state.get("ecg_package_source_sha256"), original_upload
-        )
+        if printed_report is not None:
+            render_printed_ecg_report_sections(printed_report, key_prefix="analysis_nonpkg")
         return
 
     assert analysis is not None
@@ -1556,6 +1863,9 @@ def _render_ecg_analysis_page(analysis: ECGAnalysis | None) -> None:
             with st.container(border=True):
                 st.metric(label, display)
                 st.caption(availability.get(key, "Unavailable"))
+
+    if printed_report is not None:
+        render_printed_ecg_report_sections(printed_report, key_prefix="analysis_full_ocr")
 
 def _render_waveform_plot(analysis: ECGAnalysis) -> None:
     mode = st.segmented_control(
@@ -1735,7 +2045,7 @@ def _render_feature_analysis(analysis: ECGAnalysis | None) -> None:
         go.Bar(
             x=features["Lead"],
             y=pd.to_numeric(features[value_column], errors="coerce"),
-            marker_color="#B8325A",
+            marker_color="#315D63",
             hovertemplate=f"%{{x}}<br>%{{y:.4g}} {unit}<extra></extra>",
         )
     )
@@ -1797,27 +2107,47 @@ def _render_signal_quality(analysis: ECGAnalysis | None, *, dev_mode: bool = Fal
         _render_empty_analysis_state()
         return
 
-    if analysis is None and img_proc is not None:
-        inspection = img_proc.inspection
+    if img_proc is not None:
         recon = img_proc.reconstruction
         st.info(
-            "Signal quality measures recording completeness, noise, and readability—not disease risk.",
-            title="About signal quality",
+            "Image-extraction status is qualitative and describes reconstruction limitations only. "
+            "No numerical image-confidence percentage is calculated.",
+            title="Image extraction reliability",
         )
+        image_validated = recon.signal is not None
         summary_cols = st.columns(4)
-        summary_cols[0].metric("Overall signal quality", "Incomplete", border=True)
-        summary_cols[1].metric("Overall reliability score", "Not available", border=True)
+        summary_cols[0].metric(
+            "Image-extraction status",
+            _image_reliability_label(img_proc),
+            border=True,
+        )
+        summary_cols[1].metric("Numerical image confidence", "Not reported", border=True)
         summary_cols[2].metric(
             "Reconstruction completeness",
             f"{len(recon.lead_waveforms)} / 12 leads digitized",
             border=True,
         )
-        summary_cols[3].metric("Suitable for automated analysis", "No", border=True)
-
-        st.error(
-            recon.reason
-            or "This uploaded ECG could not be reconstructed into a complete 10-second 12-lead recording."
+        summary_cols[3].metric(
+            "Existing model input gate",
+            "Passed" if image_validated else "Not passed",
+            border=True,
         )
+
+        st.caption(
+            _image_reliability_reasons(img_proc)
+            + " Digital record reliability is not reused as an image-extraction score."
+        )
+        if image_validated:
+            st.caption(
+                "The reconstructed signal passed the existing digital input gate; "
+                "this does not verify the source image's physical calibration."
+            )
+        else:
+            st.warning(
+                "A complete 10-second 12-lead recording was not validated. "
+                "Automated model analysis remains disabled.",
+                title="Image reconstruction incomplete",
+            )
         missing_leads = [lead for lead in MODEL_LEADS if lead not in recon.lead_waveforms]
         incomplete_leads = [
             f"{lead} ({recon.lead_durations.get(lead, 0.0):.2f} s)"
@@ -1858,6 +2188,12 @@ def _render_signal_quality(analysis: ECGAnalysis | None, *, dev_mode: bool = Fal
             width="stretch",
             alt="Per-lead digitization completeness and missing intervals",
         )
+        with st.expander("Technical image validation details", expanded=False):
+            if recon.reason:
+                st.code(recon.reason)
+            if recon.warnings:
+                st.write(list(recon.warnings))
+            st.json(inspection_as_dict(img_proc.inspection))
         return
 
     assert analysis is not None
@@ -1884,7 +2220,8 @@ def _render_signal_quality(analysis: ECGAnalysis | None, *, dev_mode: bool = Fal
 
     st.info(
         "Signal quality reflects technical recording readability (noise, baseline drift, and lead completeness). "
-        "A Good or Poor quality rating does not measure cardiac disease risk.",
+        "High / Moderate / Low reliability reflects signal and feature quality, not diagnostic confidence "
+        "or cardiac disease risk.",
         title="Signal reliability vs. clinical risk",
     )
 
@@ -1919,7 +2256,7 @@ def _render_signal_quality(analysis: ECGAnalysis | None, *, dev_mode: bool = Fal
         lambda val: _quality_band_label(val, complete=True)
     )
     bar_colors = [
-        "#B8325A" if q == "Good" else "#e0a96d" if q == "Moderate" else "#e27f8c"
+        "#3b6970" if q == "High" else "#bd842c" if q == "Moderate" else "#a94b4b"
         for q in lead_scores["Quality"]
     ]
     lead_chart = go.Figure(
@@ -2018,10 +2355,17 @@ def _render_model_results(
     st.metric("Research workflow category", assessment["category"], border=True)
     st.caption(assessment["decision_reason"])
     st.caption(assessment["rules_note"])
-    st.caption(
-        f"Signal-derived reliability supplied to the reliability-guided models: "
-        f"{analysis.reliability_score:.3f}."
-    )
+    img_proc: ECGImagePageProcessing | None = st.session_state.get("ecg_image_processing")
+    if img_proc is None:
+        st.caption(
+            f"Digital signal reliability supplied to the reliability-guided models: "
+            f"{analysis.reliability_score:.3f}. This is not diagnostic confidence."
+        )
+    else:
+        st.caption(
+            "The extracted signal passed the existing digital input gate before model inference. "
+            "No numerical image-extraction confidence is reported here."
+        )
 
     ordered_models = [name for name in MODEL_ORDER if name in predictions]
     ordered_models.extend(
@@ -2108,6 +2452,15 @@ def _render_clinical_summary(
     img_proc: ECGImagePageProcessing | None = st.session_state.get("ecg_image_processing")
     if analysis is None or predictions is None:
         if img_proc is not None and img_proc.reconstruction.signal is None:
+            st.metric(
+                "Image-extraction status",
+                _image_reliability_label(img_proc),
+                border=True,
+            )
+            st.caption(
+                _image_reliability_reasons(img_proc)
+                + " No numerical image-extraction confidence is reported."
+            )
             st.warning(
                 "Inconclusive — insufficient signal quality.",
                 title="Inconclusive — insufficient signal quality",
@@ -2127,6 +2480,7 @@ def _render_clinical_summary(
 
     assessment = _assessment_for_analysis(analysis, predictions)
     quality_label = _quality_band_label(analysis.reliability_score, complete=True)
+    image_path = img_proc is not None
     has_patterns = bool(assessment["detected_patterns"])
     has_disagreement = bool(assessment["conflicting_classes"])
 
@@ -2155,8 +2509,10 @@ def _render_clinical_summary(
             border=True,
         )
         cols[1].metric(
-            "Signal quality",
-            f"{quality_label} ({analysis.reliability_score:.2f})",
+            "Image-extraction status" if image_path else "Signal and feature reliability",
+            _image_reliability_label(img_proc)
+            if img_proc is not None
+            else f"{quality_label} · {analysis.reliability_score:.2f} / 1.00",
             border=True,
         )
         cols[2].metric(
@@ -2171,6 +2527,13 @@ def _render_clinical_summary(
         )
         st.markdown(assessment["decision_reason"])
         st.markdown(f"**Follow-up guidance:** {assessment['follow_up_guidance']}")
+        if image_path:
+            st.caption(
+                _image_reliability_reasons(img_proc)
+                + " Image-extraction status is qualitative and is not diagnostic confidence."
+            )
+        else:
+            st.caption(_digital_reliability_explanation(analysis))
 
     _render_metric_cards(
         _summary_features(analysis),
@@ -2279,7 +2642,7 @@ def _render_model_evaluation() -> list[dict[str, Any]]:
             go.Bar(
                 x=chart_data["Model"],
                 y=chart_data[selected_metric],
-                marker_color="#B8325A",
+                marker_color="#315D63",
                 hovertemplate="%{x}<br>%{y:.4f}<extra></extra>",
             )
         )

@@ -79,6 +79,7 @@ class ImageInspection:
     deskew_degrees: float = 0.0
     candidate_pulse_count: int = 0
     grid_failure_reason: str | None = None
+    ocr_spans: tuple[Any, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -282,6 +283,7 @@ def _inspection_from_result(result: ImageProcessingResult) -> ImageInspection:
         orientation_margin=result.orientation_margin,
         ocr_text=result.ocr_text,
         ocr_confidence=result.ocr_confidence,
+        ocr_spans=tuple(result.ocr_spans),
         explicit_leads=result.explicit_leads,
         inferred_leads=result.inferred_leads,
         pixels_per_mm=result.grid.pixels_per_mm,

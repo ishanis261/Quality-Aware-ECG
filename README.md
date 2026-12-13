@@ -39,6 +39,15 @@ explicitly verified; otherwise inference is rejected with the specific reason
 and any partial lead traces are shown for preview only. No paper speed, gain,
 sampling rate, duration, lead ordering, or mV units are silently assumed.
 
+For the supplied reference ECG only, the Dashboard displays a seven-section
+image-extraction report from the regenerated `ecg_output/` artifacts when the
+uploaded file matches that sample. Printed measurements and interpretation are
+shown as unconfirmed OCR text with source/confidence details, separately from
+low-reliability waveform-derived HR/RR estimates. PR, QRS, QT, QTc, and ST
+remain unavailable when the short strips cannot support them, and model
+inference remains disabled. The fixed-ROI artifacts are never applied to
+other uploads.
+
 The installed model contracts require all twelve leads, exactly 5000 samples,
 and 500 Hz. Inputs that do not meet those requirements are rejected rather than
 resampled, padded, or silently replaced.
