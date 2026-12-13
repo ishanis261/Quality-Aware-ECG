@@ -47,6 +47,7 @@ from ui.ecg_image_loader import (
 from ui.ecg_image_processing import LeadRegion, digitize_lead_region
 from ui.report_exports import build_pdf_report, build_png_summary, build_waveform_png
 from ui.single_lead_image_page import render_single_lead_image_page
+from ui.package_image_results import render_package_image_results
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 MODEL_CONFIG_PATH = PROJECT_ROOT / "deployment" / "model_config.json"
@@ -1061,6 +1062,8 @@ def _render_doctor_dashboard(
                             )
                             st.session_state["ecg_image_processing"] = processing
                             st.session_state["ecg_image_processing_key"] = source_key
+                            st.session_state["ecg_package_source_sha256"] = digest
+                            st.session_state["ecg_source_original_image"] = image_page.image.copy()
                             st.session_state["ecg_source_preview_image"] = preview_pil
                             st.session_state["ecg_source_preview_png"] = _pil_to_png_bytes(preview_pil)
                             st.session_state["analysis_record_name"] = source_name
@@ -1134,6 +1137,8 @@ def _render_doctor_dashboard(
                                 reliability_score=new_analysis.reliability_score,
                             )
                             st.session_state["ecg_image_processing"] = None
+                            st.session_state["ecg_package_source_sha256"] = None
+                            st.session_state["ecg_source_original_image"] = None
                             st.session_state["ecg_source_preview_image"] = None
                             st.session_state["ecg_source_preview_png"] = None
                             st.session_state["ecg_analysis"] = new_analysis
@@ -1168,6 +1173,11 @@ def _render_doctor_dashboard(
         st.error(
             img_proc.reconstruction.reason
             or "Automated analysis could not run because complete 10-second 12-lead digitization failed."
+        )
+        render_package_image_results(
+            st.session_state.get("ecg_package_source_sha256"),
+            st.session_state.get("ecg_source_original_image")
+            or st.session_state.get("ecg_source_preview_image"),
         )
         short_durations = [
             f"{lead}: {dur:.2f} s"
@@ -1299,6 +1309,8 @@ def _render_research_tools_page(
                         st.error(f"Could not analyze local NPZ: {exc}")
                     else:
                         st.session_state["ecg_image_processing"] = None
+                        st.session_state["ecg_package_source_sha256"] = None
+                        st.session_state["ecg_source_original_image"] = None
                         st.session_state["ecg_source_preview_image"] = None
                         st.session_state["ecg_source_preview_png"] = None
                         st.session_state["ecg_analysis"] = new_analysis
@@ -1386,6 +1398,8 @@ def _render_research_tools_page(
                                 st.error(f"PTB-XL analysis failed: {exc}")
                             else:
                                 st.session_state["ecg_image_processing"] = None
+                                st.session_state["ecg_package_source_sha256"] = None
+                                st.session_state["ecg_source_original_image"] = None
                                 st.session_state["ecg_source_preview_image"] = None
                                 st.session_state["ecg_source_preview_png"] = None
                                 st.session_state["ecg_analysis"] = new_analysis
@@ -1423,6 +1437,7 @@ def _render_ecg_analysis_page(analysis: ECGAnalysis | None) -> None:
     )
     img_proc: ECGImagePageProcessing | None = st.session_state.get("ecg_image_processing")
     src_img = st.session_state.get("ecg_source_preview_image")
+    original_upload = st.session_state.get("ecg_source_original_image") or src_img
 
     if analysis is None and img_proc is None:
         _render_empty_analysis_state()
@@ -1502,6 +1517,9 @@ def _render_ecg_analysis_page(analysis: ECGAnalysis | None) -> None:
             alt="ECG measurements unavailable from incomplete image digitization",
         )
         st.info("Automated 12-lead model inference unavailable for this image.")
+        render_package_image_results(
+            st.session_state.get("ecg_package_source_sha256"), original_upload
+        )
         return
 
     assert analysis is not None
