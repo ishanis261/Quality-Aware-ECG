@@ -6,7 +6,9 @@ from io import BytesIO
 from datetime import datetime
 import hashlib
 import json
+import logging
 import math
+import pickle
 from pathlib import Path
 import re
 from typing import Any
@@ -16,6 +18,7 @@ import pandas as pd
 import plotly.graph_objects as go
 from plotly.subplots import make_subplots
 import streamlit as st
+from xgboost.core import XGBoostError
 
 from deployment.inference_pipeline import (
     ECGAnalysis,
@@ -90,11 +93,47 @@ RESEARCH_NAVIGATION = DOCTOR_NAVIGATION + (
 )
 NAVIGATION = DOCTOR_NAVIGATION
 MODEL_STATUS_KEYS = {
-    "xgboost": "xgboost",
-    "reliability_guided_xgboost": "reliability_guided_xgboost",
-    "reliability_guided_xgboost_full": "reliability_guided_xgboost_full",
-    "cnn": "cnn",
+    "xgboost": ("Baseline XGBoost", "xgboost"),
+    "reliability_guided_xgboost": (
+        "Reliability-Guided XGBoost",
+        "reliability_xgboost",
+    ),
+    "reliability_guided_xgboost_full": (
+        "Full Reliability-Guided XGBoost",
+        "reliability_xgboost_full",
+    ),
+    "cnn": ("1D CNN", "cnn"),
 }
+LOGGER = logging.getLogger(__name__)
+MODEL_INITIALIZATION_MESSAGE = (
+    "The saved ECG models could not be initialized. This recording was not analyzed. "
+    "Please contact the system maintainer."
+)
+MODEL_INFERENCE_MESSAGE = (
+    "The saved ECG models could not analyze this recording. Please try again or "
+    "contact the system maintainer."
+)
+_MODEL_OPERATION_ERRORS = (
+    AttributeError,
+    EOFError,
+    ImportError,
+    IndexError,
+    KeyError,
+    OSError,
+    pickle.UnpicklingError,
+    RuntimeError,
+    TypeError,
+    ValueError,
+    XGBoostError,
+)
+
+
+class ModelInitializationError(RuntimeError):
+    """Raised when the cached model bundle could not be initialized."""
+
+
+class ModelInferenceError(RuntimeError):
+    """Raised when the initialized model bundle cannot predict a record."""
 
 
 def _apply_dashboard_styles() -> None:
@@ -154,22 +193,16 @@ def _navigate_to_analysis() -> None:
     _navigate_to_page("Dashboard")
 
 
-def _model_artifact_status() -> dict[str, bool]:
-    try:
-        config = json.loads(MODEL_CONFIG_PATH.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
-        st.error(f"Could not read model configuration: {type(exc).__name__}: {exc}")
-        return {}
-
-    models = config.get("models", {})
-    deployment_dir = MODEL_CONFIG_PATH.parent
-    status: dict[str, bool] = {}
-    for model_key, config_key in MODEL_STATUS_KEYS.items():
-        artifact = models.get(config_key, {}).get("artifact")
-        status[model_key] = bool(
-            artifact and (deployment_dir / artifact).resolve().is_file()
-        )
-    return status
+def _model_readiness_status() -> tuple[dict[str, bool], str | None]:
+    bundle, error_type = _model_bundle_state()
+    return (
+        {
+            model_key: bundle is not None
+            and getattr(bundle, bundle_attribute, None) is not None
+            for model_key, (_, bundle_attribute) in MODEL_STATUS_KEYS.items()
+        },
+        error_type,
+    )
 
 
 def _render_sidebar() -> tuple[str, bool]:
@@ -203,7 +236,7 @@ def _render_sidebar() -> tuple[str, bool]:
             help="Show internal dataset tools, saved model evaluation, and image diagnostics.",
         )
         if dev_mode:
-            artifact_status = _model_artifact_status()
+            model_status, model_error = _model_readiness_status()
             dataset_present = (
                 (DEFAULT_PTBXL_DATASET_DIR / "ptbxl_database.csv").is_file()
                 and (DEFAULT_PTBXL_DATASET_DIR / "records500").is_dir()
@@ -213,14 +246,67 @@ def _render_sidebar() -> tuple[str, bool]:
                 icon=":material/database:",
                 color="green" if dataset_present else "gray",
             )
-            loaded_models = sum(artifact_status.values())
-            st.caption(f"{loaded_models} / {len(MODEL_STATUS_KEYS)} model artifacts · 500 Hz · 10 s")
+            initialized_models = sum(model_status.values())
+            st.caption(
+                f"{initialized_models} / {len(MODEL_STATUS_KEYS)} models initialized · "
+                "500 Hz · 10 s"
+            )
+            for model_key, (model_label, _) in MODEL_STATUS_KEYS.items():
+                ready = model_status[model_key]
+                st.badge(
+                    f"{model_label}: {'Ready' if ready else 'Unavailable'}",
+                    icon=":material/check_circle:" if ready else ":material/error:",
+                    color="green" if ready else "gray",
+                )
+            if model_error is not None:
+                st.caption(
+                    "Model initialization failed; diagnostic details were recorded in "
+                    "the application log."
+                )
     return page, dev_mode
 
 
 @st.cache_resource
+def _model_bundle_state() -> tuple[ECGModelBundle | None, str | None]:
+    try:
+        return ECGModelBundle(), None
+    except _MODEL_OPERATION_ERRORS as exc:
+        LOGGER.exception("Could not initialize the ECG model bundle")
+        return None, type(exc).__name__
+
+
 def _model_bundle() -> ECGModelBundle:
-    return ECGModelBundle()
+    bundle, _ = _model_bundle_state()
+    if bundle is None:
+        raise ModelInitializationError(MODEL_INITIALIZATION_MESSAGE) from None
+    return bundle
+
+
+def _predict_analysis(analysis: ECGAnalysis) -> dict[str, Any]:
+    bundle = _model_bundle()
+    try:
+        return bundle.predict_all(
+            analysis.model_features,
+            analysis.raw_signal,
+            analysis.sampling_rate,
+            reliability_score=analysis.reliability_score,
+        )
+    except _MODEL_OPERATION_ERRORS:
+        LOGGER.exception("ECG model inference failed")
+        raise ModelInferenceError(MODEL_INFERENCE_MESSAGE) from None
+
+
+def _analysis_error_message(error: Exception) -> str:
+    if isinstance(error, ModelInitializationError):
+        return MODEL_INITIALIZATION_MESSAGE
+    if isinstance(error, ModelInferenceError):
+        return MODEL_INFERENCE_MESSAGE
+    if isinstance(error, ValueError):
+        return f"ECG input could not be validated or processed: {error}"
+    return (
+        "ECG analysis could not be completed. Check the input or contact the "
+        "system maintainer."
+    )
 
 
 @st.cache_data(ttl="1h", max_entries=1)
@@ -1362,12 +1448,7 @@ def _render_doctor_dashboard(
                                     record_id=record_id,
                                 )
                                 progress.progress(85, text="Running reliability-guided models…")
-                                new_preds = _model_bundle().predict_all(
-                                    new_analysis.model_features,
-                                    new_analysis.raw_signal,
-                                    new_analysis.sampling_rate,
-                                    reliability_score=new_analysis.reliability_score,
-                                )
+                                new_preds = _predict_analysis(new_analysis)
                                 ins_dict = inspection_as_dict(processing.inspection)
                                 ins_dict["reconstruction_confidence"] = processing.reconstruction.confidence
                                 ins_dict["digitization_method"] = processing.reconstruction.digitization_method
@@ -1398,12 +1479,7 @@ def _render_doctor_dashboard(
                                 record_id=record_id,
                             )
                             progress.progress(85, text="Running reliability-guided models…")
-                            new_preds = _model_bundle().predict_all(
-                                new_analysis.model_features,
-                                new_analysis.raw_signal,
-                                new_analysis.sampling_rate,
-                                reliability_score=new_analysis.reliability_score,
-                            )
+                            new_preds = _predict_analysis(new_analysis)
                             st.session_state["ecg_image_processing"] = None
                             st.session_state["ecg_printed_report"] = None
                             st.session_state["ecg_package_source_sha256"] = None
@@ -1424,6 +1500,14 @@ def _render_doctor_dashboard(
                             )
                             progress.progress(100, text="Analysis complete.")
                             status.update(label="ECG analysis complete", state="complete")
+                    except ModelInitializationError as exc:
+                        progress.progress(100, text="Model initialization failed.")
+                        status.update(label="Model unavailable — ECG was not analyzed", state="error")
+                        st.error(_analysis_error_message(exc))
+                    except ModelInferenceError as exc:
+                        progress.progress(100, text="Model inference failed.")
+                        status.update(label="Model inference failed", state="error")
+                        st.error(_analysis_error_message(exc))
                     except (
                         ImportError,
                         FileNotFoundError,
@@ -1432,9 +1516,12 @@ def _render_doctor_dashboard(
                         RuntimeError,
                         ValueError,
                     ) as exc:
-                        progress.progress(100, text="Validation failed.")
-                        status.update(label="ECG validation failed", state="error")
-                        st.error(f"ECG validation failed: {exc}")
+                        progress.progress(100, text="ECG validation or processing failed.")
+                        status.update(
+                            label="ECG input validation or processing failed",
+                            state="error",
+                        )
+                        st.error(_analysis_error_message(exc))
 
     # Show outcome / validation alerts cleanly below the upload card
     img_proc: ECGImagePageProcessing | None = st.session_state.get("ecg_image_processing")
@@ -1581,14 +1668,13 @@ def _render_research_tools_page(
                         new_analysis = analyze_ecg_signal(
                             signal, fs, lead_names, record_id=selected_path.stem
                         )
-                        new_preds = _model_bundle().predict_all(
-                            new_analysis.model_features,
-                            new_analysis.raw_signal,
-                            new_analysis.sampling_rate,
-                            reliability_score=new_analysis.reliability_score,
-                        )
+                        new_preds = _predict_analysis(new_analysis)
+                    except ModelInitializationError as exc:
+                        st.error(_analysis_error_message(exc))
+                    except ModelInferenceError as exc:
+                        st.error(_analysis_error_message(exc))
                     except (OSError, RuntimeError, ValueError) as exc:
-                        st.error(f"Could not analyze local NPZ: {exc}")
+                        st.error(_analysis_error_message(exc))
                     else:
                         st.session_state["ecg_image_processing"] = None
                         st.session_state["ecg_printed_report"] = None
@@ -1674,14 +1760,13 @@ def _render_research_tools_page(
                                     loaded["lead_names"],
                                     record_id=str(loaded["ecg_id"]),
                                 )
-                                new_preds = _model_bundle().predict_all(
-                                    new_analysis.model_features,
-                                    new_analysis.raw_signal,
-                                    new_analysis.sampling_rate,
-                                    reliability_score=new_analysis.reliability_score,
-                                )
+                                new_preds = _predict_analysis(new_analysis)
+                            except ModelInitializationError as exc:
+                                st.error(_analysis_error_message(exc))
+                            except ModelInferenceError as exc:
+                                st.error(_analysis_error_message(exc))
                             except (OSError, RuntimeError, ValueError) as exc:
-                                st.error(f"PTB-XL analysis failed: {exc}")
+                                st.error(_analysis_error_message(exc))
                             else:
                                 st.session_state["ecg_image_processing"] = None
                                 st.session_state["ecg_printed_report"] = None

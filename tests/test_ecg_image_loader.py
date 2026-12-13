@@ -141,6 +141,41 @@ def _synthetic_ecg_image(
     return image
 
 
+def _synthetic_uncalibrated_paired_ecg_image() -> Image.Image:
+    width, height = 1536, 1024
+    image = Image.new("RGB", (width, height), (255, 249, 249))
+    draw = ImageDraw.Draw(image)
+    for x in range(0, width, 8):
+        draw.line((x, 0, x, height), fill=(244, 216, 218), width=1)
+    for y in range(0, height, 11):
+        draw.line((0, y, width, y), fill=(244, 216, 218), width=1)
+
+    font = _load_font(24)
+    left_leads = ("I", "II", "III", "V1", "V2", "V3")
+    right_leads = ("AVR", "AVL", "AVF", "V4", "V5", "V6")
+    for row, (left_lead, right_lead) in enumerate(zip(left_leads, right_leads)):
+        baseline = 145 + row * 157
+        draw.text((20, baseline - 34), left_lead, font=font, fill=(0, 0, 0))
+        draw.text(
+            (int(width * 0.505), baseline - 34),
+            right_lead,
+            font=font,
+            fill=(0, 0, 0),
+        )
+        for start, end in (
+            (55, int(width * 0.49)),
+            (int(width * 0.56), int(width * 0.99)),
+        ):
+            xs = np.arange(start, end)
+            ys = baseline - np.round(_ecg_wave(xs - start, 30.0)).astype(int)
+            draw.line(
+                list(zip(xs.tolist(), ys.tolist())),
+                fill=(0, 0, 0),
+                width=2,
+            )
+    return image
+
+
 def _synthetic_3x4_rhythm_image(width: int = 1600, height: int = 1080) -> Image.Image:
     px_per_mm = 4
     image = Image.new("RGB", (width, height), (255, 250, 250))
@@ -385,6 +420,77 @@ class ECGImageDocumentTests(unittest.TestCase):
         self.assertEqual(incomplete_layout, "6x2")
         self.assertEqual(len(incomplete_regions), 11)
         self.assertNotIn("V6", {region.lead for region in incomplete_regions})
+
+    def test_unscaled_six_row_layout_accepts_row_paired_labels_without_regions(self) -> None:
+        width, height = 1600, 1100
+        baselines = [150 + row * 140 for row in range(6)]
+        left = ("I", "II", "III", "V1", "V2", "V3")
+        right = ("AVR", "AVL", "AVF", "V4", "V5", "V6")
+        hits = []
+        for row, (left_lead, right_lead) in enumerate(zip(left, right)):
+            center_y = baselines[row] - 25
+            hits.extend(
+                (
+                    (left_lead, 0.95, (120.0, center_y - 12, 180.0, center_y + 12), "label-column-limb"),
+                    (right_lead, 0.95, (880.0, center_y - 12, 940.0, center_y + 12), "label-column-chest"),
+                )
+            )
+
+        layout, regions, explicit, inferred, _ = _assign_layout_regions(
+            hits,
+            [],
+            width,
+            height,
+            None,
+            None,
+            waveform_baselines=baselines,
+        )
+
+        self.assertEqual(layout, "6x2")
+        self.assertEqual(regions, [])
+        self.assertEqual(set(explicit), set(MODEL_LEADS))
+        self.assertFalse(inferred)
+
+        wrong_rows = list(hits)
+        for row in range(6):
+            wrong_left = hits[(5 - row) * 2]
+            wrong_rows[row * 2] = (wrong_left[0], wrong_left[1], hits[row * 2][2], wrong_left[3])
+        wrong_layout, wrong_regions, _, _, _ = _assign_layout_regions(
+            wrong_rows,
+            [],
+            width,
+            height,
+            None,
+            None,
+            waveform_baselines=baselines,
+        )
+        self.assertEqual(wrong_layout, "unconfirmed")
+        self.assertEqual(wrong_regions, [])
+
+    def test_uncalibrated_pink_grid_recognizes_layout_without_enabling_inference(self) -> None:
+        image = _synthetic_uncalibrated_paired_ecg_image()
+        bgr = np.asarray(image)[:, :, ::-1].copy()
+        grid = detect_ecg_grid(bgr)
+        self.assertFalse(grid.detected)
+
+        image_buffer = BytesIO()
+        image.save(image_buffer, format="PNG")
+        document = load_ecg_image_document(
+            image_buffer.getvalue(),
+            "uncalibrated_paired.png",
+        )
+        processing = process_ecg_image_page(
+            document.pages[0],
+            manual_rotation_degrees=0,
+        )
+
+        self.assertEqual(processing.inspection.detected_layout, "6x2")
+        self.assertFalse(processing.inspection.grid_detected)
+        self.assertFalse(processing.inspection.calibration_confirmed)
+        self.assertEqual(processing.inspection.calibration_pulse_count, 0)
+        self.assertIsNone(processing.reconstruction.signal)
+        self.assertEqual(processing.reconstruction.lead_waveforms, {})
+        self.assertEqual(processing.inspection.inferred_leads, ())
 
     def test_individual_regions_survive_unconfirmed_layout_without_filling_missing_leads(self) -> None:
         width, height = 1600, 1100
@@ -776,7 +882,10 @@ class ECGImageDocumentTests(unittest.TestCase):
         app.sidebar.radio(key="dashboard_navigation").set_value("Signal Quality").run()
         self.assertFalse(app.exception, [item.message for item in app.exception])
         quality_values = [m.value for m in app.metric]
-        self.assertTrue(any(v in {"Good", "Moderate", "Poor"} for v in quality_values), quality_values)
+        self.assertTrue(
+            any(v in {"High", "Moderate", "Low"} for v in quality_values),
+            quality_values,
+        )
 
         # Clinical Summary runs cleanly.
         app.sidebar.radio(key="dashboard_navigation").set_value("Clinical Summary").run()

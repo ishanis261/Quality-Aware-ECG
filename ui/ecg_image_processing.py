@@ -132,6 +132,10 @@ _LEAD_CANONICAL = {
 }
 _LIMB_LEADS = ("I", "II", "III", "AVR", "AVL", "AVF")
 _CHEST_LEADS = tuple(f"V{index}" for index in range(1, 7))
+_LAYOUT_6X2_ROW_PAIRED_COLS = (
+    ("I", "II", "III", "V1", "V2", "V3"),
+    ("AVR", "AVL", "AVF", "V4", "V5", "V6"),
+)
 _LAYOUT_3X4_COLS = (
     ("I", "II", "III"),
     ("AVR", "AVL", "AVF"),
@@ -1648,6 +1652,7 @@ def _ocr_metadata_bands(image: np.ndarray) -> list[OCRSpan]:
 def _ocr_label_columns(
     image: np.ndarray,
     calibration_rows: Sequence[PulseDetection] = (),
+    layout_rows: Sequence[float] = (),
 ) -> list[OCRSpan]:
     height, width = image.shape[:2]
     spans: list[OCRSpan] = []
@@ -1710,7 +1715,16 @@ def _ocr_label_columns(
             ("label-column-q3", int(width * 0.69), int(width * 0.97), y0, y1),
         )
 
-    def _scan_crop(source: str, x0: int, x1: int, cy0: int, cy1: int, *, use_otsu: bool = False) -> list[OCRSpan]:
+    def _scan_crop(
+        source: str,
+        x0: int,
+        x1: int,
+        cy0: int,
+        cy1: int,
+        *,
+        use_otsu: bool = False,
+        scale_override: float | None = None,
+    ) -> list[OCRSpan]:
         if x1 <= x0 or cy1 <= cy0:
             return []
         crop = image[cy0:cy1, x0:x1]
@@ -1719,7 +1733,7 @@ def _ocr_label_columns(
         norm = _normalize_ink_for_ocr(crop)
         if use_otsu:
             norm = cv2.threshold(norm, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)[1]
-        target_scale = 2.0 if min(crop.shape[:2]) < 260 else 1.35
+        target_scale = scale_override or (2.0 if min(crop.shape[:2]) < 260 else 1.35)
         target_scale = min(target_scale, 2800.0 / float(max(norm.shape[:2])))
         target_scale = max(1.0, target_scale)
         enlarged = (
@@ -1809,6 +1823,47 @@ def _ocr_label_columns(
                     )
                 col_spans.extend(row_spans)
         spans.extend(col_spans)
+
+    if len(layout_rows) == 6:
+        row_gaps = np.diff(np.asarray(layout_rows, dtype=float))
+        label_columns = (
+            ("layout-row-limb", 0, int(width * 0.08)),
+            ("layout-row-chest", int(width * 0.48), int(width * 0.58)),
+        )
+        for row_index, baseline in enumerate(layout_rows):
+            adjacent_gaps = [
+                gap
+                for gap in (
+                    row_gaps[row_index - 1] if row_index else None,
+                    row_gaps[row_index] if row_index < len(row_gaps) else None,
+                )
+                if gap is not None and gap > 0
+            ]
+            if not adjacent_gaps:
+                continue
+            row_gap = min(adjacent_gaps)
+            row_y0 = max(0, int(baseline - row_gap * 0.38))
+            row_y1 = min(height, int(baseline - row_gap * 0.08))
+            for source, x0, x1 in label_columns:
+                already_recognized = any(
+                    span.confidence >= 0.72
+                    and x0 <= (span.box[0] + span.box[2]) / 2 <= x1
+                    and abs((span.box[1] + span.box[3]) / 2 - baseline)
+                    <= row_gap * 0.55
+                    for span in spans
+                )
+                if already_recognized:
+                    continue
+                spans.extend(
+                    _scan_crop(
+                        source,
+                        x0,
+                        x1,
+                        row_y0,
+                        row_y1,
+                        scale_override=4.0,
+                    )
+                )
     return spans
 
 
@@ -2026,6 +2081,58 @@ def _detect_waveform_row_baselines(
     return [float(y0 + p) for p in peaks[:12]]
 
 
+def _detect_layout_only_six_row_baselines(image: np.ndarray) -> list[float]:
+    """Find six paired trace rows from dark-ink bands without estimating physical scale."""
+    height, width = image.shape[:2]
+    if height < 360 or width < 600:
+        return []
+
+    gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+    y0, y1 = int(height * 0.04), int(height * 0.97)
+    x0, x1 = int(width * 0.55), int(width * 0.99)
+    roi = gray[y0:y1, x0:x1]
+    _, ink = cv2.threshold(
+        roi,
+        0,
+        255,
+        cv2.THRESH_BINARY_INV + cv2.THRESH_OTSU,
+    )
+    row_energy = np.count_nonzero(ink, axis=1).astype(np.float32) / float(ink.shape[1])
+    smooth_width = max(5, int(round(height * 0.011)) | 1)
+    smooth_kernel = np.ones(smooth_width, dtype=np.float32) / float(smooth_width)
+    smoothed = np.convolve(row_energy, smooth_kernel, mode="same")
+    floor = max(0.005, float(np.max(smoothed)) * 0.25)
+    min_separation = max(12, int(round(height * 0.075)))
+    candidates = [
+        idx
+        for idx in range(1, len(smoothed) - 1)
+        if smoothed[idx] >= floor
+        and smoothed[idx] >= smoothed[idx - 1]
+        and smoothed[idx] >= smoothed[idx + 1]
+    ]
+
+    peaks: list[int] = []
+    for idx in sorted(candidates, key=lambda item: smoothed[item], reverse=True):
+        if all(abs(idx - peak) >= min_separation for peak in peaks):
+            peaks.append(idx)
+        if len(peaks) == 6:
+            break
+    if len(peaks) != 6:
+        return []
+
+    rows = np.asarray(sorted(y0 + peak for peak in peaks), dtype=float)
+    gaps = np.diff(rows)
+    if (
+        float(rows[-1] - rows[0]) < height * 0.5
+        or float(gaps[0]) < height * 0.08
+        or float(np.max(gaps) / np.min(gaps)) > 1.4
+        or float(np.min([smoothed[peak] for peak in peaks]))
+        < float(np.max(smoothed)) * 0.35
+    ):
+        return []
+    return rows.tolist()
+
+
 def _assign_layout_regions(
     hits: Sequence[tuple[str, float, tuple[float, float, float, float], str]],
     row_pulses: Sequence[PulseDetection],
@@ -2045,14 +2152,14 @@ def _assign_layout_regions(
     for lead, conf, _, _ in explicit_hits:
         explicit_by_lead[lead] = max(explicit_by_lead.get(lead, 0.0), conf)
 
-    if not pixels_per_mm:
-        return "unconfirmed", [], explicit_by_lead, {}, []
-
+    layout_only = pixels_per_mm is None
     use_pulses = len(row_pulses) >= 3
     if use_pulses:
         row_anchors: list[tuple[float, int, int]] = [
             (pulse.baseline_y, pulse.x, pulse.width) for pulse in row_pulses
         ]
+    elif layout_only and len(waveform_baselines) == 6:
+        row_anchors = [(by, int(image_width * 0.065), 0) for by in waveform_baselines]
     elif len(explicit_by_lead) >= 4 and len(waveform_baselines) >= 3:
         row_anchors = [(by, int(image_width * 0.065), 0) for by in waveform_baselines]
     else:
@@ -2094,7 +2201,18 @@ def _assign_layout_regions(
         for _, _, box, _ in explicit_hits
     }
 
-    if len(row_anchors) >= 11 and (use_pulses or len(explicit_by_lead) >= 4):
+    if layout_only:
+        if (
+            len(row_anchors) != 6
+            or len(explicit_by_lead) < 6
+            or len(col2_hits) != 2
+        ):
+            return "unconfirmed", [], explicit_by_lead, {}, []
+        main_anchors = row_anchors
+        rhythm_anchors = []
+        layout_name = "6x2"
+        col_count = 2
+    elif len(row_anchors) >= 11 and (use_pulses or len(explicit_by_lead) >= 4):
         layout_name = "12x1"
         main_anchors = row_anchors[:12]
         rhythm_anchors = row_anchors[12:]
@@ -2134,13 +2252,29 @@ def _assign_layout_regions(
     }
 
     # Verify OCR-placed lead positions agree with standard layout geometry; reject unsupported arrangements.
-    expected_map = (
-        _LAYOUT_3X4_COLS
-        if col_count == 4
-        else (_LIMB_LEADS, _CHEST_LEADS)
-        if col_count == 2
-        else (MODEL_LEADS,)
-    )
+    if col_count == 2 and layout_only:
+        expected_maps = (
+            (_LIMB_LEADS, _CHEST_LEADS),
+            _LAYOUT_6X2_ROW_PAIRED_COLS,
+        )
+        expected_map = max(
+            expected_maps,
+            key=lambda candidate: sum(
+                1
+                for (r_idx, c_idx), (lead, _, _, _) in cells.items()
+                if c_idx < len(candidate)
+                and r_idx < len(candidate[c_idx])
+                and candidate[c_idx][r_idx] == lead
+            ),
+        )
+    else:
+        expected_map = (
+            _LAYOUT_3X4_COLS
+            if col_count == 4
+            else (_LIMB_LEADS, _CHEST_LEADS)
+            if col_count == 2
+            else (MODEL_LEADS,)
+        )
     # When overlapping OCR passes on the same label box disagree (e.g. "LeadII" vs "LeadIIl"),
     # prefer an explicit candidate matching the layout slot over a duplicate of another cell.
     for (r_idx, c_idx), (cur_lead, _, _, cur_box) in list(cells.items()):
@@ -2175,6 +2309,16 @@ def _assign_layout_regions(
     required_ratio = 0.50 if use_pulses else 0.75
     if len(cells) < 4 or matched_expected / max(len(cells), 1) < required_ratio:
         return "unconfirmed", [], explicit_by_lead, {}, []
+
+    if layout_only:
+        row_coverage = {r_idx for r_idx, _ in cells}
+        column_counts = {
+            c_idx: sum(1 for _, cell_col in cells if cell_col == c_idx)
+            for c_idx in range(2)
+        }
+        if len(row_coverage) != 6 or min(column_counts.values()) < 2:
+            return "unconfirmed", [], explicit_by_lead, {}, []
+        return layout_name, [], explicit_by_lead, {}, []
 
     inferred_by_lead: dict[str, float] = {}
     if col_count == 4:
@@ -2678,9 +2822,18 @@ def analyze_ecg_image(
         else []
     )
     pulses = tuple(row_pulses) if grid.pixels_per_mm is not None else ()
+    layout_only_baselines = (
+        _detect_layout_only_six_row_baselines(oriented)
+        if grid.pixels_per_mm is None and not pulses
+        else []
+    )
 
     extra_spans = (
-        _ocr_label_columns(oriented, row_pulses)
+        _ocr_label_columns(
+            oriented,
+            row_pulses,
+            layout_rows=layout_only_baselines,
+        )
         if min(oriented.shape[:2]) >= 180
         else []
     )
@@ -2763,7 +2916,7 @@ def analyze_ecg_image(
     waveform_baselines = (
         _detect_waveform_row_baselines(oriented, grid.pixels_per_mm)
         if grid.pixels_per_mm is not None and len(pulses) < 3
-        else []
+        else layout_only_baselines
     )
     detected_layout, regions, explicit_by_lead, inferred_by_lead, rhythm_regions = (
         _assign_layout_regions(

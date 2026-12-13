@@ -1,10 +1,10 @@
 [theme]
 base = "light"
-primaryColor = "#315D63"
-backgroundColor = "#F7F9FA"
-secondaryBackgroundColor = "#FFFFFF"
-textColor = "#263238"
-borderColor = "#D8E0E5"
+primaryColor = "#633161"
+backgroundColor = "#faf7fa"
+secondaryBackgroundColor = "#ffffff"
+textColor = "#382632"
+borderColor = "#e1d8e5"
 font = "sans-serif"
 headingFont = "sans-serif"
 baseRadius = "12px"
@@ -17,7 +17,7 @@ chartCategoricalColors = ["#633156", "#82537c", "#9a7898", "#b2a0b4", "#78566d",
 chartSequentialColors = ["#F5F8F9", "#E7EFF0", "#e2d2de", "#d1b8cf", "#bd9bbc", "#7EA4A9", "#648E94", "#4E777E", "#3B646B", "#315D63"]
 chartDivergingColors = ["#9D4949", "#B36964", "#C58B82", "#D8B1A6", "#E9D4CA", "#F7F9FA", "#D9E5E5", "#B8CED1", "#78969A", "#315D63"]
 dataframeHeaderBackgroundColor = "#EEF3F4"
-dataframeHeaderTextColor = "#263238"
+dataframeHeaderTextColor = "#382631"
 dataframeBorderColor = "#D8E0E5"
 
 [theme.sidebar]
