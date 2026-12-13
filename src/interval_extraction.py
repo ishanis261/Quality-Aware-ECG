@@ -7,6 +7,7 @@ rates, so QTc values should be interpreted cautiously, especially at extremes.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 import warnings
 from pathlib import Path
 from typing import Any
@@ -42,6 +43,7 @@ INTERVAL_COLUMNS = {
     "QRS duration": "qrs_duration_ms",
     "QT": "qt_interval_ms",
     "QTc (Bazett)": "qtc_bazett_ms",
+    "QTc (Fridericia)": "qtc_fridericia_ms",
 }
 BOUNDARY_NAMES = ("p_onset", "qrs_onset", "qrs_offset", "t_offset")
 PR_LOW_OUTLIER_MAD_MULTIPLIER = 1.5
@@ -75,6 +77,7 @@ PER_BEAT_COLUMNS = [
     "qt_interval_ms",
     "qt_deviation_from_median_percent",
     "qtc_bazett_ms",
+    "qtc_fridericia_ms",
     "qt_low_confidence",
     "qt_status",
     "qt_confidence",
@@ -229,25 +232,42 @@ def extract_p_peak_matches(
     return matches
 
 
-def _aligned_boundary_samples(values: Any, beat_count: int, sample_count: int) -> list[int | None]:
-    """Keep returned boundary positions in beat order; preserve missing values."""
-    aligned: list[int | None] = [None] * beat_count
+def _aligned_boundary_samples(
+    values: Any,
+    r_peaks: np.ndarray,
+    sample_count: int,
+    boundary_name: str,
+    fs: float,
+) -> list[int | None]:
+    """Associate sparse delineator proposals to R peaks by beat-specific windows."""
+    aligned: list[int | None] = [None] * len(r_peaks)
     if values is None:
         return aligned
-
-    for beat_index, value in enumerate(np.asarray(values, dtype=object).reshape(-1)[:beat_count]):
-        if value is None:
-            continue
-        try:
-            sample_index = float(value)
-        except (TypeError, ValueError):
-            continue
-        if (
-            np.isfinite(sample_index)
-            and sample_index.is_integer()
-            and 0 <= sample_index < sample_count
-        ):
-            aligned[beat_index] = int(sample_index)
+    try:
+        candidates = np.asarray(values, dtype=np.float64).reshape(-1)
+    except (TypeError, ValueError):
+        return aligned
+    candidates = candidates[np.isfinite(candidates)]
+    windows = {
+        "p_onset": (-0.38, -0.07, -0.20),
+        "qrs_onset": (-0.16, 0.015, -0.045),
+        "qrs_offset": (0.005, 0.22, 0.07),
+        "t_offset": (0.10, 0.72, 0.42),
+    }
+    low_s, high_s, target_s = windows[boundary_name]
+    for beat_index, r_peak in enumerate(r_peaks):
+        low = r_peak + low_s * fs
+        high = r_peak + high_s * fs
+        if boundary_name == "p_onset" and beat_index:
+            low = max(low, (r_peaks[beat_index - 1] + r_peak) / 2.0)
+        if boundary_name == "t_offset" and beat_index + 1 < len(r_peaks):
+            rr = r_peaks[beat_index + 1] - r_peak
+            high = min(high, r_peak + 0.95 * rr)
+        viable = candidates[(candidates >= low) & (candidates <= high)]
+        if viable.size:
+            nearest = float(viable[np.argmin(np.abs(viable - (r_peak + target_s * fs)))])
+            if nearest.is_integer() and 0 <= nearest < sample_count:
+                aligned[beat_index] = int(nearest)
     return aligned
 
 
@@ -256,7 +276,7 @@ def delineate_boundaries(
     fs: float,
     r_peaks: np.ndarray,
 ) -> dict[str, list[int | None]]:
-    """Use NeuroKit2 DWT on the ECG to obtain true onset/offset boundaries."""
+    """Match DWT boundaries to R peaks; use prominence proposals for missing beats."""
     signal = np.asarray(lead_ii, dtype=np.float64)
     if signal.ndim != 1:
         raise ValueError(f"Expected lead II signal to be one-dimensional, got {signal.shape}.")
@@ -270,33 +290,44 @@ def delineate_boundaries(
         return boundaries
 
     # The signal is copied so NeuroKit2 cannot alter the stored preprocessed data.
-    try:
-        _, delineation = nk.ecg_delineate(
-            signal.copy(),
-            rpeaks=np.asarray(r_peaks, dtype=np.int64),
-            sampling_rate=fs,
-            method="dwt",
-            show=False,
-        )
-    except ValueError as exc:
-        # DWT can explicitly reject short recordings; retain R/RR results but
-        # leave unavailable onset/offset boundaries missing.
-        if "too small to be segmented" not in str(exc):
-            raise
-        warnings.warn(
-            "NeuroKit2 DWT could not segment this ECG excerpt; interval "
-            "measurements requiring wave boundaries are unavailable.",
-            RuntimeWarning,
-            stacklevel=2,
-        )
+    delineations: list[Mapping[str, Any]] = []
+    for method in ("dwt", "prominence"):
+        try:
+            _, delineation = nk.ecg_delineate(
+                signal.copy(),
+                rpeaks=np.asarray(r_peaks, dtype=np.int64),
+                sampling_rate=fs,
+                method=method,
+                show=False,
+                **({"check": False} if method == "prominence" else {}),
+            )
+            delineations.append(delineation)
+        except (ValueError, RuntimeError, TypeError) as exc:
+            if method == "dwt" and "too small to be segmented" in str(exc):
+                warnings.warn(
+                    "NeuroKit2 DWT could not segment this ECG excerpt; interval "
+                    "measurements requiring wave boundaries may be unavailable.",
+                    RuntimeWarning,
+                    stacklevel=2,
+                )
+            continue
+
+    if not delineations:
         return boundaries
 
     for boundary_name, neurokit_key in BOUNDARY_KEYS.items():
-        boundaries[boundary_name] = _aligned_boundary_samples(
-            delineation.get(neurokit_key),
-            beat_count=len(r_peaks),
-            sample_count=signal.size,
-        )
+        for delineation in delineations:
+            candidate_matches = _aligned_boundary_samples(
+                delineation.get(neurokit_key),
+                np.asarray(r_peaks, dtype=np.int64),
+                sample_count=signal.size,
+                boundary_name=boundary_name,
+                fs=fs,
+            )
+            boundaries[boundary_name] = [
+                current if current is not None else candidate
+                for current, candidate in zip(boundaries[boundary_name], candidate_matches)
+            ]
     return boundaries
 
 
@@ -467,6 +498,7 @@ def calculate_per_beat_intervals(
                 "qt_interval_ms": qt_candidate_ms,
                 "qt_deviation_from_median_percent": np.nan,
                 "qtc_bazett_ms": np.nan,
+                "qtc_fridericia_ms": np.nan,
                 "qt_low_confidence": False,
                 "qt_status": qt_status,
                 "qt_confidence": qt_confidence,
@@ -522,6 +554,7 @@ def calculate_per_beat_intervals(
             if np.isfinite(rr_ms) and rr_ms > 0.0:
                 # Bazett correction uses the current beat's following RR in seconds.
                 row["qtc_bazett_ms"] = qt_ms / np.sqrt(rr_ms / 1000.0)
+                row["qtc_fridericia_ms"] = qt_ms / np.cbrt(rr_ms / 1000.0)
 
     return pd.DataFrame(rows, columns=PER_BEAT_COLUMNS)
 
@@ -542,6 +575,7 @@ def summarize_intervals(per_beat: pd.DataFrame) -> pd.DataFrame:
                 "QRS duration": "qrs_status",
                 "QT": "qt_status",
                 "QTc (Bazett)": "qt_status",
+                "QTc (Fridericia)": "qt_status",
             }[interval_name]
             statuses = per_beat[status_column].astype(str).to_numpy()
             valid_mask = statuses == "valid"
@@ -644,6 +678,7 @@ def plot_interval_measurements(
         ("qrs_duration_ms", "QRS duration", "#9467bd"),
         ("qt_interval_ms", "QT", "#ff7f0e"),
         ("qtc_bazett_ms", "QTc (Bazett)", "#d62728"),
+        ("qtc_fridericia_ms", "QTc (Fridericia)", "#8c564b"),
     ]
     for column, label, color in plot_series:
         values = per_beat[column].to_numpy(dtype=np.float64)
@@ -662,6 +697,7 @@ def plot_interval_measurements(
         "qrs_duration_ms": "qrs_confidence",
         "qt_interval_ms": "qt_confidence",
         "qtc_bazett_ms": "qt_confidence",
+        "qtc_fridericia_ms": "qt_confidence",
     }
     flagged_legend_added = False
     for interval_column, confidence_column in confidence_sources.items():

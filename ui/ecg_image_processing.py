@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import lru_cache
 import re
 from typing import Any
@@ -117,6 +117,7 @@ class ImageProcessingResult:
     deskew_degrees: float = 0.0
     candidate_pulses: tuple[PulseDetection, ...] = ()
     diagnostic_images: Mapping[str, Image.Image] = None  # type: ignore[assignment]
+    printed_measurements: Mapping[str, Mapping[str, Any]] = field(default_factory=dict)
 
 
 _LEAD_CANONICAL = {
@@ -144,6 +145,88 @@ _GAIN_PATTERN = re.compile(
     r"(\d{1,3}(?:\.\d+)?)\s*m\s*m\s*/\s*1?\s*m\s*v(?![a-z])",
     re.IGNORECASE,
 )
+_PRINTED_MEASUREMENT_PATTERNS = {
+    "HR_bpm": re.compile(
+        r"\b(?:HEART\s*RATE|H\s*R)\b\s*[:=]?\s*(\d{2,3}(?:\.\d+)?)\s*(?:BPM)?",
+        re.IGNORECASE,
+    ),
+    "PR_ms": re.compile(
+        r"\bP\s*R\b\s*[:=]?\s*(\d{2,3}(?:\.\d+)?)\s*(?:MS)?",
+        re.IGNORECASE,
+    ),
+    "QRS_ms": re.compile(
+        r"\bQ\s*R\s*S\b\s*[:=]?\s*(\d{2,3}(?:\.\d+)?)\s*(?:MS)?",
+        re.IGNORECASE,
+    ),
+    # Check QTc before QT so a corrected value is not read as an uncorrected QT.
+    "QTc_ms": re.compile(
+        r"\bQ\s*T\s*C\b\s*[:=]?\s*(\d{2,3}(?:\.\d+)?)\s*(?:MS)?",
+        re.IGNORECASE,
+    ),
+    "QT_ms": re.compile(
+        r"\bQ\s*T\b\s*[:=]?\s*(\d{2,3}(?:\.\d+)?)\s*(?:MS)?",
+        re.IGNORECASE,
+    ),
+    "Axis_deg": re.compile(
+        r"\bAXIS\b\s*[:=]?\s*(-?\d{1,3}(?:\.\d+)?)\s*(?:DEG)?",
+        re.IGNORECASE,
+    ),
+}
+_PRINTED_MEASUREMENT_RANGES = {
+    "HR_bpm": (20.0, 250.0),
+    "PR_ms": (60.0, 500.0),
+    "QRS_ms": (40.0, 300.0),
+    "QT_ms": (150.0, 800.0),
+    "QTc_ms": (150.0, 850.0),
+    "Axis_deg": (-180.0, 180.0),
+}
+_PRINTED_MEASUREMENT_UNITS = {
+    "HR_bpm": "bpm",
+    "PR_ms": "ms",
+    "QRS_ms": "ms",
+    "QT_ms": "ms",
+    "QTc_ms": "ms",
+    "Axis_deg": "deg",
+}
+
+
+def _parse_printed_measurements(
+    spans: Sequence[OCRSpan],
+    *,
+    minimum_confidence: float = 0.65,
+) -> dict[str, dict[str, Any]]:
+    """Extract explicitly labeled printed values while retaining OCR provenance.
+
+    These values remain unverified OCR text. They are never converted into
+    waveform measurements and do not participate in model-input validation.
+    """
+    measurements: dict[str, dict[str, Any]] = {}
+    for span in _merge_same_line_spans(spans):
+        if span.confidence < minimum_confidence:
+            continue
+        for metric, pattern in _PRINTED_MEASUREMENT_PATTERNS.items():
+            match = pattern.search(span.text.upper())
+            if match is None:
+                continue
+            try:
+                value = float(match.group(1))
+            except (TypeError, ValueError):
+                continue
+            lower, upper = _PRINTED_MEASUREMENT_RANGES[metric]
+            if not lower <= value <= upper:
+                continue
+            current = measurements.get(metric)
+            if current is None or span.confidence > current["ocr_confidence"]:
+                measurements[metric] = {
+                    "value": value,
+                    "unit": _PRINTED_MEASUREMENT_UNITS[metric],
+                    "ocr_confidence": float(span.confidence),
+                    "source": "printed_OCR_unverified",
+                    "source_text": span.text,
+                    "status": "unverified_text_extraction",
+                    "requires_review": True,
+                }
+    return measurements
 
 
 def crop_ecg_image(
@@ -1544,7 +1627,7 @@ def digitize_lead_region(
             float((group[-1] + 1) / (pixels_per_mm * paper_speed_mm_s)),
         )
         for group in groups
-        if len(group) > 2
+        if len(group) > 0
     )
     warning = None
     if valid.sum() < max(10, len(pixel_y) * 0.5):
@@ -1557,8 +1640,6 @@ def digitize_lead_region(
         )
 
     raw_trace_y = pixel_y.copy()
-    if missing.size:
-        pixel_y[missing] = np.interp(missing, np.flatnonzero(valid), pixel_y[valid])
     sample_count = int(np.floor(duration * sampling_rate_hz))
     if sample_count < 2:
         return DigitizationResult(
@@ -1572,18 +1653,25 @@ def digitize_lead_region(
         )
     target_time = np.arange(sample_count, dtype=np.float64) / sampling_rate_hz
     target_x = x0 + target_time * paper_speed_mm_s * pixels_per_mm
-    trace_y = np.interp(target_x, np.arange(x0, x1), pixel_y)
+    native_columns = target_x - x0
+    left_columns = np.floor(native_columns).astype(np.int64)
+    right_columns = np.ceil(native_columns).astype(np.int64)
+    right_columns = np.clip(right_columns, 0, len(pixel_y) - 1)
+    left_columns = np.clip(left_columns, 0, len(pixel_y) - 1)
+    left_y = pixel_y[left_columns]
+    right_y = pixel_y[right_columns]
+    can_interpolate = np.isfinite(left_y) & np.isfinite(right_y)
+    trace_y = np.full(sample_count, np.nan, dtype=np.float64)
+    fraction = native_columns - left_columns
+    trace_y[can_interpolate] = (
+        left_y[can_interpolate] * (1.0 - fraction[can_interpolate])
+        + right_y[can_interpolate] * fraction[can_interpolate]
+    )
     signal_mv = (baseline_y - trace_y) / (pixels_per_mm * gain_mm_per_mv)
-    missing_sample_mask = np.zeros(sample_count, dtype=bool)
-    for start_seconds, end_seconds in missing_segments:
-        missing_sample_mask |= (target_time >= start_seconds) & (
-            target_time < end_seconds
-        )
-    signal_mv[missing_sample_mask] = np.nan
     if missing_segments:
         warning = (
-            f"{len(missing_segments)} waveform segment(s) remain missing; "
-            "samples in those intervals were not interpolated."
+            f"{len(missing_segments)} waveform gap(s) remain missing; "
+            "samples crossing any unobserved image column were not interpolated."
         )
     if np.isfinite(signal_mv).sum() < sample_count * 0.5:
         return DigitizationResult(
@@ -2402,7 +2490,7 @@ def analyze_ecg_image(
         and calibration_confidence >= 0.8
         and len(pulses) >= 3
     )
-    if (
+    complete_image_trace_evidence = (
         exact_ten_seconds
         and explicit_labels
         and confirmed_calibration
@@ -2410,13 +2498,24 @@ def analyze_ecg_image(
         and set(waveforms) == set(MODEL_LEADS)
         and all(np.isfinite(waveforms[lead]).all() for lead in MODEL_LEADS)
         and all(trace_confidences.get(lead, 0.0) >= 0.95 for lead in MODEL_LEADS)
-    ):
-        full_signal = np.column_stack([waveforms[lead][:5000] for lead in MODEL_LEADS])
+    )
+    if complete_image_trace_evidence:
+        warnings.append(
+            "All twelve image-derived traces meet the layout, calibration, duration, "
+            "and coverage review gates, but raster digitization and resampling do not "
+            "establish native 500 Hz acquisition samples. Image-derived signals are "
+            "never sent to model inference."
+        )
     else:
         warnings.append(
-            "Complete automated model inference is disabled: a validated 5000-sample, "
-            "500 Hz, 12-lead, 10-second, finite mV signal was not reconstructed."
+            "Model inference is disabled: complete calibrated image-derived traces "
+            "were not established, and raster digitization cannot establish native "
+            "500 Hz acquisition samples."
         )
+
+    # A raster trace sampled onto a 500-points/s display grid is not a native
+    # acquired ECG. Keep image-derived lead previews, but never form a model input.
+    full_signal = None
 
     return ImageProcessingResult(
         original_image=original,
@@ -2453,6 +2552,7 @@ def analyze_ecg_image(
         detected_layout=detected_layout,
         explicit_lead_confidences=explicit_by_lead,
         inferred_lead_confidences=inferred_by_lead,
+        printed_measurements=_parse_printed_measurements(page_spans),
         rhythm_strips=tuple(r.lead for r in rhythm_regions),
         rhythm_durations=rhythm_durations,
         rhythm_waveforms=rhythm_waveforms,
