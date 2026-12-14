@@ -82,6 +82,24 @@ class ECGInputValidationTests(unittest.TestCase):
             bundle.reliability_feature_names[-1],
             "reliability_score",
         )
+        features = pd.DataFrame(
+            [{name: 0.0 for name in bundle.baseline_feature_names}]
+        )
+        predictions = bundle.predict_all(
+            features,
+            np.zeros((5000, 12), dtype=np.float32),
+            500.0,
+            reliability_score=0.75,
+        )
+        self.assertEqual(
+            set(predictions),
+            {
+                "xgboost",
+                "reliability_guided_xgboost",
+                "reliability_guided_xgboost_full",
+                "cnn",
+            },
+        )
 
 
 if __name__ == "__main__":

@@ -79,6 +79,7 @@ class ImageInspection:
     deskew_degrees: float = 0.0
     candidate_pulse_count: int = 0
     grid_failure_reason: str | None = None
+    printed_measurements: dict[str, dict[str, Any]] = field(default_factory=dict)
     ocr_spans: tuple[Any, ...] = ()
 
 
@@ -102,7 +103,9 @@ class ReconstructionResult:
     rhythm_durations: dict[str, float] = field(default_factory=dict)
     digitization_method: str = (
         "Grid-calibrated, illumination-normalized dark-ink tracing with continuity "
-        "tracking onto 500 Hz samples. Gaps over two image columns are retained as missing values."
+        "tracking onto a 500-points/s display grid. These are image-derived samples, "
+        "not native ECG acquisition samples, and are not eligible for model inference. "
+        "Samples crossing any unobserved image column remain missing."
     )
 
 
@@ -314,6 +317,10 @@ def _inspection_from_result(result: ImageProcessingResult) -> ImageInspection:
         deskew_degrees=result.deskew_degrees,
         candidate_pulse_count=len(result.candidate_pulses),
         grid_failure_reason=result.grid.failure_reason,
+        printed_measurements={
+            name: dict(value)
+            for name, value in result.printed_measurements.items()
+        },
     )
 
 
@@ -409,6 +416,11 @@ def process_ecg_image_page(
             )
         if validation_error is not None:
             reasons.append(f"model-contract validation failed: {validation_error}")
+        if signal is None:
+            reasons.append(
+                "raster-derived samples resampled onto a display grid do not "
+                "establish native 500 Hz acquisition"
+            )
         if not reasons:
             reasons.append("required signal properties were not all established")
         reason = (

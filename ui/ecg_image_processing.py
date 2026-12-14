@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import lru_cache
 import re
 from typing import Any
@@ -119,6 +119,7 @@ class ImageProcessingResult:
     deskew_degrees: float = 0.0
     candidate_pulses: tuple[PulseDetection, ...] = ()
     diagnostic_images: Mapping[str, Image.Image] = None  # type: ignore[assignment]
+    printed_measurements: Mapping[str, Mapping[str, Any]] = field(default_factory=dict)
 
 
 _LEAD_CANONICAL = {
@@ -150,6 +151,88 @@ _GAIN_PATTERN = re.compile(
     r"(\d{1,3}(?:\.\d+)?)\s*m\s*m\s*/\s*1?\s*m\s*v(?![a-z])",
     re.IGNORECASE,
 )
+_PRINTED_MEASUREMENT_PATTERNS = {
+    "HR_bpm": re.compile(
+        r"\b(?:HEART\s*RATE|H\s*R)\b\s*[:=]?\s*(\d{2,3}(?:\.\d+)?)\s*(?:BPM)?",
+        re.IGNORECASE,
+    ),
+    "PR_ms": re.compile(
+        r"\bP\s*R\b\s*[:=]?\s*(\d{2,3}(?:\.\d+)?)\s*(?:MS)?",
+        re.IGNORECASE,
+    ),
+    "QRS_ms": re.compile(
+        r"\bQ\s*R\s*S\b\s*[:=]?\s*(\d{2,3}(?:\.\d+)?)\s*(?:MS)?",
+        re.IGNORECASE,
+    ),
+    # Check QTc before QT so a corrected value is not read as an uncorrected QT.
+    "QTc_ms": re.compile(
+        r"\bQ\s*T\s*C\b\s*[:=]?\s*(\d{2,3}(?:\.\d+)?)\s*(?:MS)?",
+        re.IGNORECASE,
+    ),
+    "QT_ms": re.compile(
+        r"\bQ\s*T\b\s*[:=]?\s*(\d{2,3}(?:\.\d+)?)\s*(?:MS)?",
+        re.IGNORECASE,
+    ),
+    "Axis_deg": re.compile(
+        r"\bAXIS\b\s*[:=]?\s*(-?\d{1,3}(?:\.\d+)?)\s*(?:DEG)?",
+        re.IGNORECASE,
+    ),
+}
+_PRINTED_MEASUREMENT_RANGES = {
+    "HR_bpm": (20.0, 250.0),
+    "PR_ms": (60.0, 500.0),
+    "QRS_ms": (40.0, 300.0),
+    "QT_ms": (150.0, 800.0),
+    "QTc_ms": (150.0, 850.0),
+    "Axis_deg": (-180.0, 180.0),
+}
+_PRINTED_MEASUREMENT_UNITS = {
+    "HR_bpm": "bpm",
+    "PR_ms": "ms",
+    "QRS_ms": "ms",
+    "QT_ms": "ms",
+    "QTc_ms": "ms",
+    "Axis_deg": "deg",
+}
+
+
+def _parse_printed_measurements(
+    spans: Sequence[OCRSpan],
+    *,
+    minimum_confidence: float = 0.65,
+) -> dict[str, dict[str, Any]]:
+    """Extract explicitly labeled printed values while retaining OCR provenance.
+
+    These values remain unverified OCR text. They are never converted into
+    waveform measurements and do not participate in model-input validation.
+    """
+    measurements: dict[str, dict[str, Any]] = {}
+    for span in _merge_same_line_spans(spans):
+        if span.confidence < minimum_confidence:
+            continue
+        for metric, pattern in _PRINTED_MEASUREMENT_PATTERNS.items():
+            match = pattern.search(span.text.upper())
+            if match is None:
+                continue
+            try:
+                value = float(match.group(1))
+            except (TypeError, ValueError):
+                continue
+            lower, upper = _PRINTED_MEASUREMENT_RANGES[metric]
+            if not lower <= value <= upper:
+                continue
+            current = measurements.get(metric)
+            if current is None or span.confidence > current["ocr_confidence"]:
+                measurements[metric] = {
+                    "value": value,
+                    "unit": _PRINTED_MEASUREMENT_UNITS[metric],
+                    "ocr_confidence": float(span.confidence),
+                    "source": "printed_OCR_unverified",
+                    "source_text": span.text,
+                    "status": "unverified_text_extraction",
+                    "requires_review": True,
+                }
+    return measurements
 
 
 def crop_ecg_image(
@@ -1122,10 +1205,14 @@ def _detect_document_grid(image: np.ndarray) -> GridMetrics:
     )
 
 
-def _ink_contrast(image: np.ndarray, pixels_per_mm: float = 4.0) -> np.ndarray:
+def _ink_contrast(image: np.ndarray, pixels_per_mm: float | None = 4.0) -> np.ndarray:
     """Suppress pink/red grids and uneven shadows to isolate dark ECG ink."""
     ink = np.max(image, axis=2)
-    k = max(9, int(round(pixels_per_mm * 2.5)) | 1)
+    k = (
+        max(9, int(round(pixels_per_mm * 2.5)) | 1)
+        if pixels_per_mm is not None
+        else max(9, int(round(min(ink.shape[:2]) * 0.007)) | 1)
+    )
     max_k = max(3, (min(ink.shape[:2]) // 2) | 1)
     k = min(k, max_k)
     if k % 2 == 0:
@@ -1991,6 +2078,7 @@ def digitize_lead_region(
             float((group[-1] + 1) / (pixels_per_mm * paper_speed_mm_s)),
         )
         for group in groups
+        if len(group) > 0
     )
     warning = None
     if valid.sum() < max(10, len(pixel_y) * 0.5):
@@ -2003,8 +2091,6 @@ def digitize_lead_region(
         )
 
     raw_trace_y = pixel_y.copy()
-    if missing.size:
-        pixel_y[missing] = np.interp(missing, np.flatnonzero(valid), pixel_y[valid])
     sample_count = int(np.floor(duration * sampling_rate_hz))
     if sample_count < 2:
         return DigitizationResult(
@@ -2018,18 +2104,25 @@ def digitize_lead_region(
         )
     target_time = np.arange(sample_count, dtype=np.float64) / sampling_rate_hz
     target_x = x0 + target_time * paper_speed_mm_s * pixels_per_mm
-    trace_y = np.interp(target_x, np.arange(x0, x1), pixel_y)
+    native_columns = target_x - x0
+    left_columns = np.floor(native_columns).astype(np.int64)
+    right_columns = np.ceil(native_columns).astype(np.int64)
+    right_columns = np.clip(right_columns, 0, len(pixel_y) - 1)
+    left_columns = np.clip(left_columns, 0, len(pixel_y) - 1)
+    left_y = pixel_y[left_columns]
+    right_y = pixel_y[right_columns]
+    can_interpolate = np.isfinite(left_y) & np.isfinite(right_y)
+    trace_y = np.full(sample_count, np.nan, dtype=np.float64)
+    fraction = native_columns - left_columns
+    trace_y[can_interpolate] = (
+        left_y[can_interpolate] * (1.0 - fraction[can_interpolate])
+        + right_y[can_interpolate] * fraction[can_interpolate]
+    )
     signal_mv = (baseline_y - trace_y) / (pixels_per_mm * gain_mm_per_mv)
-    missing_sample_mask = np.zeros(sample_count, dtype=bool)
-    for start_seconds, end_seconds in missing_segments:
-        missing_sample_mask |= (target_time >= start_seconds) & (
-            target_time < end_seconds
-        )
-    signal_mv[missing_sample_mask] = np.nan
     if missing_segments:
         warning = (
-            f"{len(missing_segments)} waveform segment(s) remain missing; "
-            "samples in those intervals were not interpolated."
+            f"{len(missing_segments)} waveform gap(s) remain missing; "
+            "samples crossing any unobserved image column were not interpolated."
         )
     if np.isfinite(signal_mv).sum() < sample_count * 0.5:
         return DigitizationResult(
@@ -2054,9 +2147,9 @@ def digitize_lead_region(
 
 def _detect_waveform_row_baselines(
     image: np.ndarray,
-    pixels_per_mm: float,
+    pixels_per_mm: float | None,
 ) -> list[float]:
-    """Locate distinct horizontal ECG waveform rows when calibration pulses are obscured."""
+    """Locate waveform rows, using image-relative windows when scale is unknown."""
     h_img, w_img = image.shape[:2]
     y0, y1 = int(h_img * 0.10), int(h_img * 0.90)
     x0, x1 = int(w_img * 0.12), int(w_img * 0.92)
@@ -2065,11 +2158,16 @@ def _detect_waveform_row_baselines(
     contrast = _ink_contrast(image[y0:y1, x0:x1], pixels_per_mm).astype(np.float32)
     thresh = float(np.clip(np.percentile(contrast, 99) * 0.30, 36.0, 75.0))
     row_energy = (contrast >= thresh).mean(axis=1)
-    smooth_w = max(5, int(round(pixels_per_mm * 2.5)) | 1)
+    if pixels_per_mm is None:
+        # These are pixel-space grouping windows only. They do not establish paper scale.
+        smooth_w = max(5, int(round(h_img * 0.008)) | 1)
+        min_sep = max(12, int(round(h_img * 0.045)))
+    else:
+        smooth_w = max(5, int(round(pixels_per_mm * 2.5)) | 1)
+        min_sep = max(12, int(round(pixels_per_mm * 10.0)))
     kernel = np.ones(smooth_w, dtype=np.float32) / float(smooth_w)
     smoothed = np.convolve(row_energy, kernel, mode="same")
     floor = max(0.015, float(np.max(smoothed)) * 0.22)
-    min_sep = max(12, int(round(pixels_per_mm * 10.0)))
     peaks: list[int] = []
     for idx in range(1, len(smoothed) - 1):
         if smoothed[idx] >= floor and smoothed[idx] >= smoothed[idx - 1] and smoothed[idx] >= smoothed[idx + 1]:
@@ -2142,7 +2240,12 @@ def _assign_layout_regions(
     speed: float | None,
     waveform_baselines: Sequence[float] = (),
 ) -> tuple[str, list[LeadRegion], dict[str, float], dict[str, float], list[LeadRegion]]:
-    """Detect 3x4, 6x2, 12x1, or rhythm-strip layouts only with sufficient visual evidence."""
+    """Detect layout from calibrated anchors or image-space row and OCR evidence.
+
+    Image-space regions are returned without physical calibration so the UI can
+    show detected anatomy. Digitization remains guarded by physical scale and
+    paper calibration in ``analyze_ecg_image``.
+    """
     explicit_hits = [
         (lead, conf, box, src)
         for lead, conf, box, src in hits
@@ -2318,7 +2421,6 @@ def _assign_layout_regions(
         }
         if len(row_coverage) != 6 or min(column_counts.values()) < 2:
             return "unconfirmed", [], explicit_by_lead, {}, []
-        return layout_name, [], explicit_by_lead, {}, []
 
     inferred_by_lead: dict[str, float] = {}
     if col_count == 4:
@@ -2335,8 +2437,11 @@ def _assign_layout_regions(
                 cells[(r_idx, 0)] = (expected, 0.45, "layout-inferred", None)
                 inferred_by_lead[expected] = 0.45
 
-    left_edge = int(image_width * 0.065)
-    right_edge = int(image_width * 0.94) - int(2 * pixels_per_mm)
+    layout_only = pixels_per_mm is None
+    left_edge = int(image_width * (0.065 if not layout_only else 0.02))
+    right_edge = int(image_width * (0.94 if not layout_only else 0.98)) - (
+        int(2 * pixels_per_mm) if pixels_per_mm else 0
+    )
     regions: list[LeadRegion] = []
     for r_idx, (baseline_y, px, pw) in enumerate(main_anchors):
         prev_gap = row_baselines[r_idx] - row_baselines[r_idx - 1] if r_idx else None
@@ -2348,6 +2453,8 @@ def _assign_layout_regions(
         gap_values = [v for v in (prev_gap, next_gap) if v is not None]
         half_height = int(
             max(12 * pixels_per_mm, (min(gap_values) if gap_values else 24 * pixels_per_mm) * 0.46)
+            if pixels_per_mm
+            else (min(gap_values) if gap_values else image_height * 0.12) * 0.46
         )
         y0 = max(0, int(baseline_y) - half_height)
         y1 = min(image_height, int(baseline_y) + half_height)
@@ -2357,25 +2464,35 @@ def _assign_layout_regions(
                 continue
             lead, label_conf, label_source, label_box = cell
             if col_count == 1:
-                x0 = max(px + pw + int(6 * pixels_per_mm), left_edge)
+                x0 = max(
+                    px + pw + int(6 * pixels_per_mm) if pixels_per_mm else left_edge,
+                    left_edge,
+                )
                 x1 = right_edge
             else:
                 col_step = image_width / col_count
                 base_x0 = (
-                    max(px + pw + int(6 * pixels_per_mm), left_edge)
+                    max(
+                        px + pw + int(6 * pixels_per_mm) if pixels_per_mm else left_edge,
+                        left_edge,
+                    )
                     if c_idx == 0
-                    else int(c_idx * col_step) + int(6 * pixels_per_mm)
+                    else int(c_idx * col_step) + (
+                        int(6 * pixels_per_mm) if pixels_per_mm else int(image_width * 0.02)
+                    )
                 )
                 x1 = (
                     right_edge
                     if c_idx == col_count - 1
-                    else int((c_idx + 1) * col_step) - int(2 * pixels_per_mm)
+                    else int((c_idx + 1) * col_step) - (
+                        int(2 * pixels_per_mm) if pixels_per_mm else int(image_width * 0.01)
+                    )
                 )
                 x0 = base_x0
             if (
                 label_box is not None
-                and label_box[0] < x0 + 25 * pixels_per_mm
-                and label_box[2] < x1 - 10 * pixels_per_mm
+                and label_box[0] < x0 + (25 * pixels_per_mm if pixels_per_mm else image_width * 0.10)
+                and label_box[2] < x1 - (10 * pixels_per_mm if pixels_per_mm else image_width * 0.02)
             ):
                 x0 = max(x0, int(np.ceil(label_box[2])) + 2)
             if x1 <= x0:
@@ -2392,7 +2509,9 @@ def _assign_layout_regions(
                     y_end=y1,
                     baseline_y=baseline_y,
                     duration_seconds=(
-                        (x1 - x0) / (pixels_per_mm * speed) if speed else 0.0
+                        (x1 - x0) / (pixels_per_mm * speed)
+                        if pixels_per_mm and speed
+                        else 0.0
                     ),
                     is_rhythm_strip=False,
                 )
@@ -2410,6 +2529,8 @@ def _assign_layout_regions(
         gap_values = [v for v in (prev_gap, next_gap) if v is not None]
         half_height = int(
             max(12 * pixels_per_mm, (min(gap_values) if gap_values else 24 * pixels_per_mm) * 0.46)
+            if pixels_per_mm
+            else (min(gap_values) if gap_values else image_height * 0.12) * 0.46
         )
         y0 = max(0, int(baseline_y) - half_height)
         y1 = min(image_height, int(baseline_y) + half_height)
@@ -2424,11 +2545,14 @@ def _assign_layout_regions(
         else:
             r_lead, r_conf, r_box = f"Rhythm {offset + 1}", 0.45, None
             r_source = "layout-inferred"
-        x0 = max(px + pw + int(6 * pixels_per_mm), left_edge)
+        x0 = max(
+            px + pw + int(6 * pixels_per_mm) if pixels_per_mm else left_edge,
+            left_edge,
+        )
         if (
             r_box is not None
-            and r_box[0] < x0 + 25 * pixels_per_mm
-            and r_box[2] < right_edge - 10 * pixels_per_mm
+            and r_box[0] < x0 + (25 * pixels_per_mm if pixels_per_mm else image_width * 0.10)
+            and r_box[2] < right_edge - (10 * pixels_per_mm if pixels_per_mm else image_width * 0.02)
         ):
             x0 = max(x0, int(np.ceil(r_box[2])) + 2)
         if right_edge > x0:
@@ -2444,7 +2568,9 @@ def _assign_layout_regions(
                     y_end=y1,
                     baseline_y=baseline_y,
                     duration_seconds=(
-                        (right_edge - x0) / (pixels_per_mm * speed) if speed else 0.0
+                        (right_edge - x0) / (pixels_per_mm * speed)
+                        if pixels_per_mm and speed
+                        else 0.0
                     ),
                     is_rhythm_strip=True,
                 )
@@ -3099,10 +3225,9 @@ def analyze_ecg_image(
         and calibration_confidence >= 0.8
         and len(pulses) >= 3
     )
-    if (
+    complete_image_trace_evidence = (
         detected_layout == "12x1"
-        and
-        exact_ten_seconds
+        and exact_ten_seconds
         and aligned_time_origins
         and explicit_labels
         and confirmed_calibration
@@ -3110,13 +3235,24 @@ def analyze_ecg_image(
         and set(waveforms) == set(MODEL_LEADS)
         and all(np.isfinite(waveforms[lead]).all() for lead in MODEL_LEADS)
         and all(trace_confidences.get(lead, 0.0) >= 0.95 for lead in MODEL_LEADS)
-    ):
-        full_signal = np.column_stack([waveforms[lead][:5000] for lead in MODEL_LEADS])
+    )
+    if complete_image_trace_evidence:
+        warnings.append(
+            "All twelve image-derived traces meet the layout, calibration, duration, "
+            "and coverage review gates, but raster digitization and resampling do not "
+            "establish native 500 Hz acquisition samples. Image-derived signals are "
+            "never sent to model inference."
+        )
     else:
         warnings.append(
-            "Complete automated model inference is disabled: a validated 5000-sample, "
-            "500 Hz, 12-lead, 10-second, finite mV signal was not reconstructed."
+            "Model inference is disabled: complete calibrated image-derived traces "
+            "were not established, and raster digitization cannot establish native "
+            "500 Hz acquisition samples."
         )
+
+    # A raster trace sampled onto a 500-points/s display grid is not a native
+    # acquired ECG. Keep image-derived lead previews, but never form a model input.
+    full_signal = None
 
     return ImageProcessingResult(
         original_image=original,
@@ -3153,6 +3289,7 @@ def analyze_ecg_image(
         detected_layout=detected_layout,
         explicit_lead_confidences=explicit_by_lead,
         inferred_lead_confidences=inferred_by_lead,
+        printed_measurements=_parse_printed_measurements(page_spans),
         rhythm_strips=tuple(r.lead for r in rhythm_regions),
         rhythm_durations=rhythm_durations,
         rhythm_waveforms=rhythm_waveforms,

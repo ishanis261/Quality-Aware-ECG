@@ -71,7 +71,6 @@ MODEL_LABELS = {
     "reliability_guided_xgboost": "Reliability-guided XGBoost",
     "reliability_guided_xgboost_full": "Reliability-guided XGBoost · full",
     "cnn": "1D convolutional neural network",
-    "random_forest": "Random Forest",
 }
 EVALUATION_REPORTS = (
     ("Baseline XGBoost", "xgboost_report.json"),
@@ -530,6 +529,7 @@ def _summary_features(analysis: ECGAnalysis) -> dict[str, Any]:
     valid_qrs = _valid_interval_values(intervals, "qrs_duration_ms", "qrs_status")
     valid_qt = _valid_interval_values(intervals, "qt_interval_ms", "qt_status")
     valid_qtc = []
+    valid_qtc_fridericia = []
     for _, row in intervals.iterrows():
         try:
             qt_ms = float(row["qt_interval_ms"])
@@ -544,6 +544,7 @@ def _summary_features(analysis: ECGAnalysis) -> dict[str, Any]:
             and rr_ms > 0
         ):
             valid_qtc.append(qt_ms / np.sqrt(rr_ms / 1000.0))
+            valid_qtc_fridericia.append(qt_ms / np.cbrt(rr_ms / 1000.0))
 
     def mean_or_none(values: np.ndarray | list[float]) -> float | None:
         return float(np.mean(values)) if len(values) else None
@@ -583,6 +584,11 @@ def _summary_features(analysis: ECGAnalysis) -> dict[str, Any]:
             if len(valid_qtc)
             else "Unavailable · requires valid QT and RR pairs"
         ),
+        "qtc_fridericia_ms": (
+            f"Available: {len(valid_qtc_fridericia)}/{total_beats} paired beats"
+            if len(valid_qtc_fridericia)
+            else "Unavailable: requires valid QT and RR pairs"
+        ),
         "cardiac_axis_deg": axis_note,
     }
 
@@ -592,6 +598,7 @@ def _summary_features(analysis: ECGAnalysis) -> dict[str, Any]:
         "qrs_duration_ms": mean_or_none(valid_qrs),
         "qt_interval_ms": mean_or_none(valid_qt),
         "qtc_bazett_ms": mean_or_none(valid_qtc),
+        "qtc_fridericia_ms": mean_or_none(valid_qtc_fridericia),
         "rr_interval_ms": mean_or_none(valid_rr),
         "cardiac_axis_deg": axis_deg,
         "measurement_availability": availability,
@@ -800,6 +807,32 @@ def _render_image_processing_results(
 
     with st.expander("Extracted text for verification"):
         st.text(inspection.ocr_text or "No text was recognized.")
+
+    st.subheader("Printed values (OCR, unverified)", anchor=False)
+    st.caption(
+        "Text extracted from the printed report; these values are not waveform-derived "
+        "measurements and are not used for model inference."
+    )
+    if inspection.printed_measurements:
+        printed_rows = [
+            {
+                "Measurement": name,
+                "Value": details.get("value"),
+                "Unit": details.get("unit"),
+                "OCR confidence": details.get("ocr_confidence"),
+                "Source text": details.get("source_text"),
+                "Status": details.get("status"),
+            }
+            for name, details in inspection.printed_measurements.items()
+        ]
+        st.dataframe(
+            pd.DataFrame(printed_rows),
+            hide_index=True,
+            width="stretch",
+            alt="Unverified ECG values read by OCR, with confidence and source text",
+        )
+    else:
+        st.caption("No structured printed measurement values matched the OCR text.")
 
     lead_rows = []
     for lead in MODEL_LEADS:
@@ -1529,6 +1562,11 @@ def _render_doctor_dashboard(
     active_preds: dict[str, Any] | None = st.session_state.get("ecg_predictions")
 
     if img_proc is not None:
+        if img_proc.reconstruction.signal is None:
+            st.error(
+                img_proc.reconstruction.reason
+                or "Image digitization did not meet the validated 12-lead model input contract."
+            )
         printed_report = st.session_state.get("ecg_printed_report")
         pkg_rendered = render_package_image_results(
             st.session_state.get("ecg_package_source_sha256"),
@@ -1939,6 +1977,7 @@ def _render_ecg_analysis_page(analysis: ECGAnalysis | None) -> None:
         ("QRS duration", "qrs_duration_ms", "ms"),
         ("QT interval", "qt_interval_ms", "ms"),
         ("QTc · Bazett", "qtc_bazett_ms", "ms"),
+        ("QTc (Fridericia)", "qtc_fridericia_ms", "ms"),
         ("Cardiac axis", "cardiac_axis_deg", "°"),
     )
     with st.grid(4, min_column_width=190, gap="small"):
@@ -2102,6 +2141,7 @@ def _render_feature_analysis(analysis: ECGAnalysis | None) -> None:
             ("QRS duration", "qrs_duration_ms", "ms"),
             ("QT interval", "qt_interval_ms", "ms"),
             ("QTc · Bazett", "qtc_bazett_ms", "ms"),
+            ("QTc (Fridericia)", "qtc_fridericia_ms", "ms"),
         ),
     )
     summary = _summary_features(analysis)
@@ -2214,7 +2254,7 @@ def _render_signal_quality(analysis: ECGAnalysis | None, *, dev_mode: bool = Fal
         )
         summary_cols[3].metric(
             "Existing model input gate",
-            "Passed" if image_validated else "Not passed",
+            "Passed" if image_validated else "Incomplete",
             border=True,
         )
 

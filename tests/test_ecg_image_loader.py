@@ -11,8 +11,7 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 from reportlab.pdfgen import canvas
 
-from deployment.inference_pipeline import MODEL_LEADS, analyze_ecg_signal
-from deployment.predict import ECGModelBundle
+from deployment.inference_pipeline import MODEL_LEADS
 from streamlit.testing.v1 import AppTest
 from ui.ecg_image_loader import (
     ECGImagePage,
@@ -31,12 +30,14 @@ from ui.ecg_image_processing import (
     PulseDetection,
     _assign_individual_lead_regions,
     _assign_layout_regions,
+    _detect_waveform_row_baselines,
     _estimate_and_deskew,
     _explicit_lead_hits,
     correct_document_perspective,
     detect_calibration_pulses,
     detect_ecg_grid,
     digitize_lead_region,
+    _parse_printed_measurements,
     _ocr_label_columns,
 )
 
@@ -214,6 +215,26 @@ def _synthetic_3x4_rhythm_image(width: int = 1600, height: int = 1080) -> Image.
 
 
 class ECGImageDocumentTests(unittest.TestCase):
+    def test_printed_measurements_keep_unverified_ocr_provenance(self) -> None:
+        spans = [
+            OCRSpan("QTc: 430 ms", 0.95, (0, 0, 100, 20)),
+            OCRSpan("QT: 400 ms", 0.91, (0, 25, 100, 45)),
+            OCRSpan("HR 72 BPM", 0.88, (0, 50, 100, 70)),
+            OCRSpan("PR 160 ms", 0.40, (0, 75, 100, 95)),
+            OCRSpan("HR 999 BPM", 0.99, (0, 100, 100, 120)),
+        ]
+
+        values = _parse_printed_measurements(spans)
+
+        self.assertEqual(set(values), {"QTc_ms", "QT_ms", "HR_bpm"})
+        self.assertEqual(values["QTc_ms"]["value"], 430.0)
+        self.assertEqual(values["QT_ms"]["value"], 400.0)
+        self.assertEqual(values["HR_bpm"]["value"], 72.0)
+        for item in values.values():
+            self.assertEqual(item["source"], "printed_OCR_unverified")
+            self.assertEqual(item["status"], "unverified_text_extraction")
+            self.assertTrue(item["requires_review"])
+
     def test_png_upload_creates_preview_page(self) -> None:
         document = load_ecg_image_document(_image_bytes("PNG"), "scan.png")
 
@@ -421,7 +442,7 @@ class ECGImageDocumentTests(unittest.TestCase):
         self.assertEqual(len(incomplete_regions), 11)
         self.assertNotIn("V6", {region.lead for region in incomplete_regions})
 
-    def test_unscaled_six_row_layout_accepts_row_paired_labels_without_regions(self) -> None:
+    def test_unscaled_six_row_layout_returns_only_unscaled_image_regions(self) -> None:
         width, height = 1600, 1100
         baselines = [150 + row * 140 for row in range(6)]
         left = ("I", "II", "III", "V1", "V2", "V3")
@@ -447,7 +468,9 @@ class ECGImageDocumentTests(unittest.TestCase):
         )
 
         self.assertEqual(layout, "6x2")
-        self.assertEqual(regions, [])
+        self.assertEqual(len(regions), 12)
+        self.assertTrue(all(region.duration_seconds == 0.0 for region in regions))
+        self.assertTrue(all(region.x_end > region.x_start for region in regions))
         self.assertEqual(set(explicit), set(MODEL_LEADS))
         self.assertFalse(inferred)
 
@@ -524,7 +547,7 @@ class ECGImageDocumentTests(unittest.TestCase):
         self.assertGreater(len(processing.reconstruction.lead_waveforms), 0)
         self.assertIn("not the required 10 seconds", processing.reconstruction.reason or "")
 
-    def test_synthetic_12_lead_ecg_image_reconstructs_and_runs_pipeline(self) -> None:
+    def test_synthetic_12_lead_ecg_image_keeps_preview_but_blocks_model_input(self) -> None:
         ecg_image = _synthetic_ecg_image(width=2700)
         buffer = BytesIO()
         ecg_image.save(buffer, format="PNG")
@@ -536,36 +559,12 @@ class ECGImageDocumentTests(unittest.TestCase):
         self.assertEqual(processing.inspection.inferred_leads, ())
         self.assertTrue(processing.inspection.grid_detected)
         self.assertTrue(processing.inspection.calibration_confirmed)
-        self.assertIsNotNone(processing.reconstruction.signal)
-        signal = processing.reconstruction.signal
-        self.assertEqual(signal.shape, (5000, 12))
-        self.assertTrue(np.isfinite(signal).all())
-
-        analysis = analyze_ecg_signal(
-            signal,
-            500.0,
-            MODEL_LEADS,
-            record_id="full_10s",
+        self.assertIsNone(processing.reconstruction.signal)
+        self.assertEqual(set(processing.reconstruction.lead_waveforms), set(MODEL_LEADS))
+        self.assertIn(
+            "native 500 Hz acquisition",
+            processing.reconstruction.reason or "",
         )
-        self.assertEqual(analysis.raw_signal.shape, (5000, 12))
-        self.assertTrue(0.0 <= analysis.reliability_score <= 1.0)
-
-        saved_models_dir = Path(__file__).resolve().parents[1] / "saved_models"
-        if (saved_models_dir / "xgboost_model.joblib").is_file():
-            predictions = ECGModelBundle().predict_all(
-                analysis.model_features,
-                analysis.raw_signal,
-                analysis.sampling_rate,
-                reliability_score=analysis.reliability_score,
-            )
-            self.assertTrue(
-                {
-                    "xgboost",
-                    "reliability_guided_xgboost",
-                    "reliability_guided_xgboost_full",
-                    "cnn",
-                }.issubset(predictions)
-            )
 
     def test_photographed_shadowed_sheet_corrects_boundary_and_detects_pulses(self) -> None:
         sheet = np.asarray(_synthetic_ecg_image(width=1520, height=1440), dtype=np.float32)
@@ -754,6 +753,55 @@ class ECGImageDocumentTests(unittest.TestCase):
         self.assertEqual(processing.inspection.detected_layout, "unconfirmed")
         self.assertEqual(processing.inspection.inferred_leads, ())
         self.assertIsNone(processing.reconstruction.signal)
+
+    def test_uncalibrated_six_by_two_layout_exposes_regions_without_digitizing(self) -> None:
+        width, height = 1600, 1200
+        image = np.full((height, width, 3), 255, dtype=np.uint8)
+        for row, baseline in enumerate(150 + row * 170 for row in range(6)):
+            xs = np.arange(100, 1500)
+            ys = baseline - np.round(_ecg_wave(xs - 100, 35.0)).astype(int)
+            points = np.column_stack((xs, ys)).astype(np.int32)
+            cv2.polylines(image, [points], False, (0, 0, 0), thickness=2)
+        row_baselines = _detect_waveform_row_baselines(image, pixels_per_mm=None)
+        self.assertEqual(len(row_baselines), 6)
+        limb_leads = ("I", "II", "III", "AVR", "AVL", "AVF")
+        chest_leads = ("V1", "V2", "V3", "V4", "V5", "V6")
+        hits = []
+        for row, baseline in enumerate(row_baselines):
+            hits.append(
+                (
+                    limb_leads[row],
+                    0.98,
+                    (100.0, baseline - 34.0, 160.0, baseline - 8.0),
+                    "page",
+                )
+            )
+            hits.append(
+                (
+                    chest_leads[row],
+                    0.99,
+                    (880.0, baseline - 34.0, 930.0, baseline - 8.0),
+                    "page",
+                )
+            )
+
+        layout, regions, explicit, inferred, rhythm = _assign_layout_regions(
+            hits,
+            [],
+            width,
+            height,
+            pixels_per_mm=None,
+            speed=None,
+            waveform_baselines=row_baselines,
+        )
+
+        self.assertEqual(layout, "6x2")
+        self.assertEqual(len(regions), 12)
+        self.assertEqual(set(explicit), set(MODEL_LEADS))
+        self.assertEqual(inferred, {})
+        self.assertEqual(rhythm, [])
+        self.assertTrue(all(region.duration_seconds == 0.0 for region in regions))
+        self.assertTrue(all(0 <= region.x_start < region.x_end <= width for region in regions))
 
     def test_crop_orientation_and_diagnostic_expander_in_apptest(self) -> None:
         short_image = _synthetic_ecg_image(width=1520)

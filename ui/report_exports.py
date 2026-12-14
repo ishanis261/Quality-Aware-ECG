@@ -333,6 +333,7 @@ def build_pdf_report(
         ("QRS duration", "qrs_duration_ms", "ms"),
         ("QT interval", "qt_interval_ms", "ms"),
         ("QTc (Bazett)", "qtc_bazett_ms", "ms"),
+        ("QTc (Fridericia)", "qtc_fridericia_ms", "ms"),
         ("RR interval", "rr_interval_ms", "ms"),
         ("Cardiac axis", "cardiac_axis_deg", "deg"),
     )
@@ -598,6 +599,7 @@ def build_png_summary(report: Mapping[str, Any]) -> bytes:
         f"QRS duration: {_with_unit(summary.get('qrs_duration_ms'), 'ms')}",
         f"QT interval: {_with_unit(summary.get('qt_interval_ms'), 'ms')}",
         f"QTc (Bazett): {_with_unit(summary.get('qtc_bazett_ms'), 'ms')}",
+        f"QTc (Fridericia): {_with_unit(summary.get('qtc_fridericia_ms'), 'ms')}",
         f"RR interval: {_with_unit(summary.get('rr_interval_ms'), 'ms')}",
         f"Cardiac axis: {_with_unit(summary.get('cardiac_axis_deg'), 'deg')}",
     ]
