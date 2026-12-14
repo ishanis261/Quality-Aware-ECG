@@ -39,6 +39,8 @@ class GridMetrics:
     vertical_line_count: int
     confidence: float = 0.0
     failure_reason: str | None = None
+    major_grid_px: float | None = None
+    major_grid_confidence: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -131,6 +133,10 @@ _LEAD_CANONICAL = {
 }
 _LIMB_LEADS = ("I", "II", "III", "AVR", "AVL", "AVF")
 _CHEST_LEADS = tuple(f"V{index}" for index in range(1, 7))
+_LAYOUT_6X2_ROW_PAIRED_COLS = (
+    ("I", "II", "III", "V1", "V2", "V3"),
+    ("AVR", "AVL", "AVF", "V4", "V5", "V6"),
+)
 _LAYOUT_3X4_COLS = (
     ("I", "II", "III"),
     ("AVR", "AVL", "AVF"),
@@ -313,13 +319,32 @@ def correct_document_perspective(image: np.ndarray) -> tuple[np.ndarray, bool]:
     image_area = float(height_img * width_img)
     candidates: list[tuple[float, np.ndarray]] = []
 
-    def _extract_quad(contour: np.ndarray) -> np.ndarray | None:
+    def _quad_separates_paper_from_background(quad: np.ndarray) -> bool:
+        pts = np.round(quad).astype(np.int32)
+        mask = np.zeros((height_img, width_img), dtype=np.uint8)
+        cv2.fillConvexPoly(mask, pts, 255)
+        pad_px = max(14, min(height_img, width_img) // 45)
+        k_small = np.ones((max(5, pad_px // 2 | 1), max(5, pad_px // 2 | 1)), dtype=np.uint8)
+        k_big = np.ones((max(9, pad_px * 2 | 1), max(9, pad_px * 2 | 1)), dtype=np.uint8)
+        outer = cv2.subtract(cv2.dilate(mask, k_big), cv2.dilate(mask, k_small))
+        inner = cv2.subtract(cv2.erode(mask, k_small), cv2.erode(mask, k_big))
+        out_vals = gray[outer > 0]
+        in_vals = gray[inner > 0]
+        if out_vals.size < 100 or in_vals.size < 100:
+            return False
+        mean_out = float(np.mean(out_vals))
+        mean_in = float(np.mean(in_vals))
+        return (mean_in - mean_out) >= 25.0 or mean_out <= 125.0
+
+    def _extract_quad(contour: np.ndarray, *, check_bg: bool = False) -> np.ndarray | None:
         perimeter = cv2.arcLength(contour, True)
         for eps in (0.02, 0.03, 0.045, 0.06):
             polygon = cv2.approxPolyDP(contour, eps * perimeter, True)
             if len(polygon) == 4 and cv2.isContourConvex(polygon):
                 quad = polygon.reshape(4, 2).astype(np.float32)
-                if _quad_is_usable(quad, width_img, height_img):
+                if _quad_is_usable(quad, width_img, height_img) and (
+                    not check_bg or _quad_separates_paper_from_background(quad)
+                ):
                     return quad
         hull = cv2.convexHull(contour)
         hull_area = float(cv2.contourArea(hull))
@@ -330,7 +355,9 @@ def correct_document_perspective(image: np.ndarray) -> tuple[np.ndarray, bool]:
                 polygon = cv2.approxPolyDP(hull, eps * hull_perim, True)
                 if len(polygon) == 4 and cv2.isContourConvex(polygon):
                     quad = polygon.reshape(4, 2).astype(np.float32)
-                    if _quad_is_usable(quad, width_img, height_img):
+                    if _quad_is_usable(quad, width_img, height_img) and (
+                        not check_bg or _quad_separates_paper_from_background(quad)
+                    ):
                         return quad
         return None
 
@@ -352,7 +379,7 @@ def correct_document_perspective(image: np.ndarray) -> tuple[np.ndarray, bool]:
                 area = float(cv2.contourArea(contour))
                 if area < image_area * 0.22:
                     continue
-                quad = _extract_quad(contour)
+                quad = _extract_quad(contour, check_bg=True)
                 if quad is not None:
                     candidates.append((area, quad))
 
@@ -361,36 +388,40 @@ def correct_document_perspective(image: np.ndarray) -> tuple[np.ndarray, bool]:
         hsv = cv2.cvtColor(image, cv2.COLOR_BGR2HSV)
         paper_score = cv2.subtract(hsv[..., 2], (hsv[..., 1] // 3))
         blurred_score = cv2.GaussianBlur(paper_score, (9, 9), 0)
-        paper_mask = cv2.threshold(
-            blurred_score, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU
-        )[1]
-        close_k = max(11, (min(height_img, width_img) // 60) | 1)
-        kernel = np.ones((close_k, close_k), dtype=np.uint8)
-        paper_mask = cv2.morphologyEx(paper_mask, cv2.MORPH_CLOSE, kernel)
-        paper_mask = cv2.morphologyEx(paper_mask, cv2.MORPH_OPEN, kernel)
-        contours, _ = cv2.findContours(
-            paper_mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE
-        )
-        for contour in sorted(contours, key=cv2.contourArea, reverse=True)[:3]:
-            area = float(cv2.contourArea(contour))
-            if not (image_area * 0.25 <= area <= image_area * 0.94):
-                continue
-            quad = _extract_quad(contour)
-            if quad is not None:
-                candidates.append((area, quad))
-            else:
-                rect = cv2.minAreaRect(contour)
-                rect_area = float(rect[1][0] * rect[1][1])
-                if rect_area > 0 and area / rect_area >= 0.80:
-                    box = cv2.boxPoints(rect).astype(np.float32)
-                    if (
-                        np.all(box[:, 0] >= -width_img * 0.05)
-                        and np.all(box[:, 0] <= width_img * 1.05)
-                        and np.all(box[:, 1] >= -height_img * 0.05)
-                        and np.all(box[:, 1] <= height_img * 1.05)
-                        and _quad_is_usable(box, width_img, height_img)
-                    ):
-                        candidates.append((area, np.clip(box, [0, 0], [width_img - 1, height_img - 1])))
+        dark_floor = float(np.percentile(blurred_score, 12))
+        bright_top = float(np.percentile(blurred_score, 85))
+        if dark_floor <= 115.0 and (bright_top - dark_floor) >= 55.0:
+            paper_mask = cv2.threshold(
+                blurred_score, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU
+            )[1]
+            close_k = max(11, (min(height_img, width_img) // 60) | 1)
+            kernel = np.ones((close_k, close_k), dtype=np.uint8)
+            paper_mask = cv2.morphologyEx(paper_mask, cv2.MORPH_CLOSE, kernel)
+            paper_mask = cv2.morphologyEx(paper_mask, cv2.MORPH_OPEN, kernel)
+            contours, _ = cv2.findContours(
+                paper_mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE
+            )
+            for contour in sorted(contours, key=cv2.contourArea, reverse=True)[:3]:
+                area = float(cv2.contourArea(contour))
+                if not (image_area * 0.25 <= area <= image_area * 0.94):
+                    continue
+                quad = _extract_quad(contour, check_bg=True)
+                if quad is not None:
+                    candidates.append((area, quad))
+                else:
+                    rect = cv2.minAreaRect(contour)
+                    rect_area = float(rect[1][0] * rect[1][1])
+                    if rect_area > 0 and area / rect_area >= 0.80:
+                        box = cv2.boxPoints(rect).astype(np.float32)
+                        if (
+                            np.all(box[:, 0] >= -width_img * 0.05)
+                            and np.all(box[:, 0] <= width_img * 1.05)
+                            and np.all(box[:, 1] >= -height_img * 0.05)
+                            and np.all(box[:, 1] <= height_img * 1.05)
+                            and _quad_is_usable(box, width_img, height_img)
+                            and _quad_separates_paper_from_background(np.clip(box, [0, 0], [width_img - 1, height_img - 1]))
+                        ):
+                            candidates.append((area, np.clip(box, [0, 0], [width_img - 1, height_img - 1])))
 
     if not candidates:
         return image.copy(), False
@@ -535,31 +566,33 @@ def _estimate_and_deskew(
     sigma = max(14.0, min(height, width) * 0.04)
     bg = cv2.GaussianBlur(gray, (0, 0), sigmaX=sigma, sigmaY=sigma)
     norm = cv2.divide(gray, np.maximum(bg, 1), scale=220)
-    edges = cv2.Canny(cv2.GaussianBlur(norm, (3, 3), 0), 30, 105)
-    lines = cv2.HoughLinesP(
-        edges,
-        rho=1,
-        theta=np.pi / 720.0,
-        threshold=max(55, min(width, height) // 11),
-        minLineLength=max(45, int(min(width, height) * 0.08)),
-        maxLineGap=max(6, int(min(width, height) * 0.012)),
-    )
-    if lines is None:
-        return image, 0.0
+    grid_map = np.clip(255.0 - _grid_strength_map(image) * 3.0, 0.0, 255.0).astype(np.uint8)
     angles: list[float] = []
     lengths: list[float] = []
-    for line in lines[:, 0, :]:
-        x1, y1, x2, y2 = [float(v) for v in line]
-        dx, dy = x2 - x1, y2 - y1
-        seg_len = float(np.hypot(dx, dy))
-        if seg_len < 30.0:
+    for src_gray in (norm, grid_map):
+        edges = cv2.Canny(cv2.GaussianBlur(src_gray, (3, 3), 0), 30, 105)
+        lines = cv2.HoughLinesP(
+            edges,
+            rho=1,
+            theta=np.pi / 720.0,
+            threshold=max(55, min(width, height) // 11),
+            minLineLength=max(45, int(min(width, height) * 0.08)),
+            maxLineGap=max(6, int(min(width, height) * 0.012)),
+        )
+        if lines is None:
             continue
-        raw_deg = float(np.degrees(np.arctan2(dy, dx)))
-        # Fold near-horizontal and near-vertical angles into [-45, 45].
-        folded = ((raw_deg + 45.0) % 90.0) - 45.0
-        if abs(folded) <= max_angle_deg:
-            angles.append(folded)
-            lengths.append(seg_len)
+        for line in lines[:, 0, :]:
+            x1, y1, x2, y2 = [float(v) for v in line]
+            dx, dy = x2 - x1, y2 - y1
+            seg_len = float(np.hypot(dx, dy))
+            if seg_len < 30.0:
+                continue
+            raw_deg = float(np.degrees(np.arctan2(dy, dx)))
+            # Fold near-horizontal and near-vertical angles into [-45, 45].
+            folded = ((raw_deg + 45.0) % 90.0) - 45.0
+            if abs(folded) <= max_angle_deg:
+                angles.append(folded)
+                lengths.append(seg_len)
     if len(angles) < 10:
         return image, 0.0
     angle_arr = np.asarray(angles, dtype=np.float64)
@@ -573,10 +606,14 @@ def _estimate_and_deskew(
 
     def _axis_sharpness(bgr_img: np.ndarray) -> float:
         g = cv2.cvtColor(bgr_img, cv2.COLOR_BGR2GRAY).astype(np.float32)
-        hi = np.clip(bg - g, 0.0, 255.0) if g.shape == bg.shape else np.clip(
-            cv2.GaussianBlur(g, (0, 0), sigmaX=sigma, sigmaY=sigma) - g, 0.0, 255.0
-        )
-        return float(np.var(hi.mean(axis=0)) + np.var(hi.mean(axis=1)))
+        bg_local = cv2.GaussianBlur(g, (0, 0), sigmaX=sigma, sigmaY=sigma)
+        hi_gray = np.clip(bg_local - g, 0.0, 255.0)
+        bf = bgr_img.astype(np.float32)
+        red_ch = np.clip(bf[..., 2] - 0.55 * bf[..., 1] - 0.45 * bf[..., 0], 0.0, 255.0)
+        bg_rc = cv2.GaussianBlur(red_ch, (0, 0), sigmaX=sigma, sigmaY=sigma)
+        hi_pink = np.clip(red_ch - bg_rc, 0.0, 255.0) * 2.5
+        combined_hi = np.maximum(hi_gray, hi_pink)
+        return float(np.var(combined_hi.mean(axis=0)) + np.var(combined_hi.mean(axis=1)))
 
     center = (width / 2.0, height / 2.0)
     matrix = cv2.getRotationMatrix2D(center, skew_deg, 1.0)
@@ -592,9 +629,10 @@ def _estimate_and_deskew(
     return rotated, skew_deg
 
 
-def _highpass_profile(profile: np.ndarray) -> np.ndarray:
+def _highpass_profile(profile: np.ndarray, *, window: int | None = None) -> np.ndarray:
     arr = profile.astype(np.float64)
-    win = max(19, min(141, int(round(len(arr) * 0.045)) | 1))
+    default_win = max(25, min(221, int(round(len(arr) * 0.12)) | 1))
+    win = max(5, int(window) | 1) if window is not None else default_win
     if win >= len(arr):
         return arr - float(np.mean(arr))
     padded = np.pad(arr, win // 2, mode="edge")
@@ -616,8 +654,8 @@ def _subpixel_peak(autocorrelation: np.ndarray, index: int) -> float:
     return float(index)
 
 
-def _profile_autocorrelation(profile: np.ndarray) -> np.ndarray | None:
-    hp = _highpass_profile(profile)
+def _profile_autocorrelation(profile: np.ndarray, *, window: int | None = None) -> np.ndarray | None:
+    hp = _highpass_profile(profile, window=window)
     centered = hp - float(np.mean(hp))
     if len(centered) < 40 or float(np.std(centered)) < 1e-6:
         return None
@@ -635,20 +673,26 @@ def _spacing_from_autocorrelation(autocorrelation: np.ndarray | None) -> tuple[f
         return None, 0.0, None
     peak_candidates = [
         lag
-        for lag in range(3, maximum)
+        for lag in range(2, maximum)
         if autocorrelation[lag] >= autocorrelation[lag - 1]
         and autocorrelation[lag] >= autocorrelation[lag + 1]
         and (
             float(autocorrelation[lag])
-            - float(np.min(autocorrelation[max(1, lag - 2) : min(len(autocorrelation), lag + 3)]))
+            - float(
+                np.min(
+                    autocorrelation[
+                        max(1, lag - (1 if lag <= 3 else 2)) : min(len(autocorrelation), lag + 3)
+                    ]
+                )
+            )
         )
-        >= 0.06
+        >= (0.04 if lag <= 3 else 0.06)
     ]
     if not peak_candidates:
         return None, 0.0, None
 
     def _peak_prominence(lag: int) -> float:
-        lo = max(1, lag - 2)
+        lo = max(1, lag - (1 if lag <= 3 else 2))
         hi = min(len(autocorrelation), lag + 3)
         return float(autocorrelation[lag]) - float(np.min(autocorrelation[lo:hi]))
 
@@ -661,6 +705,23 @@ def _spacing_from_autocorrelation(autocorrelation: np.ndarray | None) -> tuple[f
         )
         return float(autocorrelation[lag]) + 0.45 * max(0.0, harmonic)
 
+    def _is_major_5mm_impostor(lag: int) -> bool:
+        if lag < 10 or (lag / 5.0) < 1.9:
+            return False
+        k5 = int(round(5.0 * lag))
+        k2 = int(round(2.0 * lag))
+        k3 = int(round(3.0 * lag))
+        k4 = int(round(4.0 * lag))
+        if k5 >= len(autocorrelation):
+            return False
+        # On authentic 2-level ECG paper, the 5x major grid rebounds above 3x/4x minor lags.
+        # When `lag` is already the 5 mm box, 2*lag / 3*lag / 4*lag decay past `5*lag`.
+        return (
+            float(autocorrelation[k2]) > float(autocorrelation[k5]) * 1.01
+            and float(autocorrelation[k3]) >= float(autocorrelation[k5]) * 0.98
+            and float(autocorrelation[k4]) >= float(autocorrelation[k5]) * 0.99
+        )
+
     # Never pick a 2x/3x/5x harmonic multiple as the 1 mm small square when its fundamental exists.
     fundamental_candidates = [
         lag
@@ -670,34 +731,52 @@ def _spacing_from_autocorrelation(autocorrelation: np.ndarray | None) -> tuple[f
             and (
                 (
                     3.9 <= (lag / float(sub)) <= 6.1
-                    and float(autocorrelation[sub]) >= 0.08
-                    and _peak_prominence(sub) >= 0.03
+                    and float(autocorrelation[sub]) >= 0.04
+                    and _peak_prominence(sub) >= 0.02
                 )
                 or (
                     (1.82 <= (lag / float(sub)) <= 2.18 or 2.80 <= (lag / float(sub)) <= 3.20)
                     and float(autocorrelation[sub]) >= max(0.14, float(autocorrelation[lag]) * 0.55)
-                    and _peak_prominence(sub) >= 0.06
+                    and _peak_prominence(sub) >= 0.05
                 )
             )
             for sub in peak_candidates
         )
     ]
     pool = fundamental_candidates or peak_candidates
+    non_impostors = [lag for lag in pool if not _is_major_5mm_impostor(lag)]
+    if non_impostors:
+        pool = non_impostors
+    else:
+        # If the dominant peak appears to be a 5 mm major grid, check its exact 1/5 sub-grid harmonic.
+        recovered = []
+        for lag in pool:
+            sub_center = int(round(lag / 5.0))
+            for cand in range(max(2, sub_center - 1), min(lag - 1, sub_center + 2)):
+                if cand in peak_candidates:
+                    recovered.append(cand)
+        if not recovered:
+            return None, float(np.clip(max(autocorrelation[p] for p in pool), 0.0, 1.0)), None
+        pool = recovered
+
     small_idx = max(pool, key=_candidate_score)
     small_val = float(autocorrelation[small_idx])
     local_valley = float(
         np.min(
             autocorrelation[
-                max(1, small_idx - 2) : min(len(autocorrelation), small_idx + 3)
+                max(1, small_idx - (1 if small_idx <= 3 else 2)) : min(len(autocorrelation), small_idx + 3)
             ]
         )
     )
     small_confidence = float(np.clip(small_val, 0.0, 1.0))
-    if small_val - local_valley < 0.06 or small_confidence < 0.15:
-        return None, small_confidence, None
+    if small_val - local_valley < (0.04 if small_idx <= 3 else 0.06) or small_confidence < 0.14:
+        peak_fallback = float(np.clip(max(autocorrelation[p] for p in peak_candidates), 0.0, 1.0))
+        return None, max(small_confidence, peak_fallback), None
     small = _subpixel_peak(autocorrelation, small_idx)
-    large_lo = max(int(round(4.35 * small)), small_idx + 2)
-    large_hi = min(int(round(5.65 * small)) + 1, len(autocorrelation) // 3)
+    # Keep candidate search consistent with the 3.9x–6.1x consistency gate below.
+    # This changes the search interval only; the dual-axis and confidence gates remain.
+    large_lo = max(int(round(3.9 * small)), small_idx + 2)
+    large_hi = min(int(round(6.1 * small)) + 1, len(autocorrelation) // 3)
     large_candidates = list(range(large_lo, large_hi))
     large_idx = (
         max(large_candidates, key=lambda lag: float(autocorrelation[lag]))
@@ -710,7 +789,7 @@ def _spacing_from_autocorrelation(autocorrelation: np.ndarray | None) -> tuple[f
     combined_conf = float(
         np.clip(
             max(small_confidence, 0.50 * small_confidence + 0.50 * large_confidence)
-            if small_val >= 0.20 and large_confidence >= 0.45
+            if small_val >= 0.14 and large_confidence >= 0.35
             else small_confidence,
             0.0,
             1.0,
@@ -719,8 +798,87 @@ def _spacing_from_autocorrelation(autocorrelation: np.ndarray | None) -> tuple[f
     return small, combined_conf, _subpixel_peak(autocorrelation, large_idx)
 
 
+def _recover_1mm_under_major(
+    profiles: Sequence[np.ndarray],
+    major_lag: int,
+) -> tuple[float | None, float, float | None]:
+    """Use small-window highpass to uncover 1 mm grid spacing masked by 5 mm negative lobes."""
+    wide_acs = [ac for ac in (_profile_autocorrelation(p) for p in profiles) if ac is not None]
+    if wide_acs and 5 * major_lag < len(wide_acs[0]):
+        mean_k4 = float(np.mean([float(ac[4 * major_lag]) for ac in wide_acs]))
+        mean_k5 = float(np.mean([float(ac[5 * major_lag]) for ac in wide_acs]))
+        if mean_k5 >= 0.45 and mean_k5 > mean_k4:
+            return None, 0.0, None
+    target_sub = max(2, int(round(major_lag / 5.0)))
+    win = max(5, min(11, int(round(major_lag * 0.30)) | 1))
+    acs = []
+    for prof in profiles:
+        ac = _profile_autocorrelation(prof, window=win)
+        if ac is not None:
+            acs.append(ac)
+    if not acs:
+        return None, 0.0, None
+    avg_ac = np.mean(np.stack(acs, axis=0), axis=0)
+    lo = max(2, target_sub - 1)
+    hi = min(len(avg_ac) - 2, major_lag - 1, target_sub + 2)
+    best_lag = None
+    best_prom = 0.0
+    for cand in range(lo, hi):
+        if (
+            avg_ac[cand] >= avg_ac[cand - 1]
+            and avg_ac[cand] >= avg_ac[cand + 1]
+            and avg_ac[cand] >= 0.12
+            and (2 * cand >= len(avg_ac) or avg_ac[2 * cand] >= -0.02)
+        ):
+            valley_lo = max(1, cand - (1 if cand <= 3 else 2))
+            valley_hi = min(len(avg_ac), cand + 3)
+            prom = float(avg_ac[cand]) - float(np.min(avg_ac[valley_lo:valley_hi]))
+            if prom >= 0.14 and prom > best_prom:
+                best_prom = prom
+                best_lag = cand
+    if best_lag is None:
+        return None, 0.0, None
+    sub_small = _subpixel_peak(avg_ac, best_lag)
+    # Require agreement within ~15% of exact major_lag / 5 so spurious peaks are rejected.
+    if abs(sub_small * 5.0 - float(major_lag)) / float(major_lag) > 0.18:
+        return None, 0.0, None
+    # Verify wide-scale major peak exists.
+    major_conf = (
+        float(np.mean([float(ac[major_lag]) for ac in wide_acs]))
+        if wide_acs and major_lag < len(wide_acs[0])
+        else 0.65
+    )
+    sub_conf = float(np.clip(0.50 * min(1.0, best_prom) + 0.50 * major_conf, 0.0, 1.0))
+    return sub_small, sub_conf, float(major_lag)
+
+
 def _spacing_from_profile(profile: np.ndarray) -> tuple[float | None, float, float | None]:
-    return _spacing_from_autocorrelation(_profile_autocorrelation(profile))
+    res = _spacing_from_autocorrelation(_profile_autocorrelation(profile))
+    if res[0] is not None:
+        return res
+    ac = _profile_autocorrelation(profile)
+    if ac is not None:
+        # Check if a strong 5 mm major peak exists in [10..60] hiding a weak 1 mm grid.
+        max_m = min(64, len(ac) // 6)
+        maj_cands = [
+            lag
+            for lag in range(10, max_m)
+            if ac[lag] >= 0.45 and ac[lag] >= ac[lag - 1] and ac[lag] >= ac[lag + 1]
+        ]
+        if maj_cands:
+            fund_maj = [
+                lag
+                for lag in maj_cands
+                if not any(
+                    sub < lag and (1.82 <= lag / float(sub) <= 2.18 or 2.80 <= lag / float(sub) <= 3.20)
+                    for sub in maj_cands
+                )
+            ] or maj_cands
+            maj_lag = max(fund_maj, key=lambda l: float(ac[l]))
+            rec = _recover_1mm_under_major((profile,), maj_lag)
+            if rec[0] is not None:
+                return rec[0], max(rec[1], float(res[1]) * 0.5 + 0.5 * rec[1]), rec[2]
+    return res
 
 
 def _band_spacing(grid_strength: np.ndarray, *, axis: int) -> tuple[float | None, float, float | None]:
@@ -730,6 +888,7 @@ def _band_spacing(grid_strength: np.ndarray, *, axis: int) -> tuple[float | None
     orth_len = grid_strength.shape[axis]
     if orth_len < 160:
         return best
+    band_profiles = []
     ac_list = []
     for start in (0.05, 0.28, 0.52, 0.72):
         lo = int(orth_len * start)
@@ -737,12 +896,34 @@ def _band_spacing(grid_strength: np.ndarray, *, axis: int) -> tuple[float | None
         if hi - lo < 24:
             continue
         band = grid_strength[lo:hi, :] if axis == 0 else grid_strength[:, lo:hi]
-        ac = _profile_autocorrelation(band.mean(axis=axis))
+        prof = band.mean(axis=axis)
+        band_profiles.append(prof)
+        ac = _profile_autocorrelation(prof)
         if ac is not None:
             ac_list.append(ac)
     if len(ac_list) >= 2:
         avg_ac = np.mean(np.stack(ac_list, axis=0), axis=0)
         band_res = _spacing_from_autocorrelation(avg_ac)
+        if band_res[0] is None and band_profiles:
+            max_m = min(64, len(avg_ac) // 6)
+            maj_cands = [
+                lag
+                for lag in range(10, max_m)
+                if avg_ac[lag] >= 0.45 and avg_ac[lag] >= avg_ac[lag - 1] and avg_ac[lag] >= avg_ac[lag + 1]
+            ]
+            if maj_cands:
+                fund_maj = [
+                    lag
+                    for lag in maj_cands
+                    if not any(
+                        sub < lag and (1.82 <= lag / float(sub) <= 2.18 or 2.80 <= lag / float(sub) <= 3.20)
+                        for sub in maj_cands
+                    )
+                ] or maj_cands
+                maj_lag = max(fund_maj, key=lambda l: float(avg_ac[l]))
+                rec = _recover_1mm_under_major(band_profiles, maj_lag)
+                if rec[0] is not None:
+                    band_res = (rec[0], rec[1], rec[2])
         if band_res[0] is not None and (
             best[0] is None
             or (band_res[2] is not None and best[2] is None)
@@ -753,7 +934,7 @@ def _band_spacing(grid_strength: np.ndarray, *, axis: int) -> tuple[float | None
 
 
 def _grid_strength_map(image: np.ndarray) -> np.ndarray:
-    """Isolate dark and pink/red ECG grid lines while suppressing uneven shadows."""
+    """Isolate ECG grid lines while suppressing uneven shadows and heavy dark waveforms."""
     bgr_f = image.astype(np.float32)
     gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY).astype(np.float32)
     sigma = max(12.0, min(gray.shape) * 0.035)
@@ -771,14 +952,43 @@ def _grid_strength_map(image: np.ndarray) -> np.ndarray:
     pink_raw = np.clip(red_dom - bg_red, 0.0, 255.0)
     pink_rel = np.clip(pink_raw / np.maximum(bg_gray, 28.0) * 240.0, 0.0, 255.0)
     pink_resp = np.maximum(pink_raw, pink_rel * np.clip((pink_raw - 0.8) / 2.5, 0.0, 1.0))
+    pink_scaled = pink_resp * 2.8
 
-    combined = np.maximum(dark_resp, pink_resp * 2.6)
-    active = combined[combined > 4.0]
-    if active.size:
-        minor_level = float(np.percentile(active, 50))
-        cap = float(np.clip(minor_level * 1.15, 16.0, 120.0))
+    # Preserve full-resolution green/luminance grid lines even under JPEG 4:2:0 chroma subsampling,
+    # while masking out dark black ECG waveforms & text headers.
+    has_pink_grid = float(np.percentile(pink_resp, 98.5)) >= 3.5 and float(np.mean(pink_resp > 1.2)) >= 0.03
+    if has_pink_grid:
+        k5 = np.ones((5, 5), dtype=np.uint8)
+        green = bgr_f[..., 1]
+        bg_green = cv2.GaussianBlur(cv2.dilate(green, k5), (0, 0), sigmaX=sigma, sigmaY=sigma)
+        dark_green = np.clip(bg_green - green, 0.0, 255.0)
+        red = bgr_f[..., 2]
+        bg_red_ch = cv2.GaussianBlur(cv2.dilate(red, k5), (0, 0), sigmaX=sigma, sigmaY=sigma)
+        dark_red = np.clip(bg_red_ch - red, 0.0, 255.0)
+        non_black = (dark_red <= 58.0) | (dark_green <= 58.0)
+        lum_rel = np.clip(dark_green / np.maximum(bg_green, 28.0) * 240.0, 0.0, 255.0)
+        lum_grid = np.where(non_black, np.maximum(dark_green, lum_rel * np.clip((dark_green - 1.0) / 3.0, 0.0, 1.0)), 0.0)
+        combined = np.maximum(pink_scaled * 0.25, lum_grid)
     else:
-        cap = 45.0
+        # Attenuate heavy non-grid ink strokes (> 48 raw contrast) in grayscale/cool thermal prints.
+        trace_suppress = dark_raw <= 52.0
+        combined = np.where(trace_suppress, dark_resp, 0.0)
+        # Also include green/blue/cyan thermal grid chroma contrast relative to red channel.
+        cool_dom = np.clip(
+            0.5 * bgr_f[..., 1] + 0.5 * bgr_f[..., 0] - bgr_f[..., 2],
+            0.0,
+            255.0,
+        )
+        bg_cool = cv2.GaussianBlur(cool_dom, (0, 0), sigmaX=sigma, sigmaY=sigma)
+        cool_resp = np.clip(cool_dom - bg_cool, 0.0, 255.0)
+        combined = np.maximum(combined, cool_resp * 2.6)
+
+    active = combined[combined > 3.0]
+    if active.size:
+        grid_ref = float(np.percentile(active, 72))
+        cap = float(np.clip(grid_ref * 1.90, 66.0, 78.0))
+    else:
+        cap = 66.0
     return np.clip(combined, 0.0, cap)
 
 
@@ -805,14 +1015,16 @@ def _local_spacing_variation(
 def detect_ecg_grid(image: np.ndarray) -> GridMetrics:
     """Use morphology and periodicity on both axes to qualify ECG grid pitch."""
     grid_strength = _grid_strength_map(image)
-    norm_gray = np.clip(255.0 - grid_strength * 3.0, 0.0, 255.0).astype(np.uint8)
+    p98 = float(np.percentile(grid_strength, 98))
+    scale_factor = 180.0 / max(p98, 18.0)
+    norm_gray = np.clip(255.0 - grid_strength * scale_factor, 0.0, 255.0).astype(np.uint8)
     binary = cv2.adaptiveThreshold(
         norm_gray,
         255,
         cv2.ADAPTIVE_THRESH_GAUSSIAN_C,
         cv2.THRESH_BINARY_INV,
         35,
-        4,
+        5,
     )
     # Bridge tiny blur/fold breaks before measuring continuous horizontal/vertical lines.
     h_closed = cv2.morphologyEx(binary, cv2.MORPH_CLOSE, np.ones((1, 5), dtype=np.uint8))
@@ -890,6 +1102,58 @@ def detect_ecg_grid(image: np.ndarray) -> GridMetrics:
     pixels_per_mm = (
         float((x_small + y_small) / 2.0) if detected and x_small and y_small else None
     )
+    major_grid_px = None
+    major_grid_conf = 0.0
+    if not detected and horizontal_count >= 20 and vertical_count >= 20:
+        def _major_square_axis(axis: int) -> tuple[float | None, float]:
+            orth_len = grid_strength.shape[axis]
+            profiles = [grid_strength.mean(axis=axis)]
+            if orth_len >= 160:
+                for st_f in (0.05, 0.28, 0.52, 0.72):
+                    lo = int(orth_len * st_f)
+                    hi = min(orth_len, lo + int(orth_len * 0.22))
+                    if hi - lo >= 24:
+                        band = grid_strength[lo:hi, :] if axis == 0 else grid_strength[:, lo:hi]
+                        profiles.append(band.mean(axis=axis))
+            acs = [ac for ac in (_profile_autocorrelation(p) for p in profiles) if ac is not None]
+            if not acs:
+                return None, 0.0
+            ac = acs[0] if len(acs) == 1 else np.mean(np.stack(acs[1:], axis=0), axis=0)
+            max_m = min(64, len(ac) // 6)
+            maj_lags = [
+                lag
+                for lag in range(10, max_m)
+                if ac[lag] >= 0.55 and ac[lag] >= ac[lag - 1] and ac[lag] >= ac[lag + 1]
+                and (3 * lag < len(ac) and ac[2 * lag] >= 0.45 and ac[3 * lag] >= 0.40)
+            ]
+            fund_maj_lags = [
+                lag
+                for lag in maj_lags
+                if not any(
+                    sub < lag and (1.82 <= lag / float(sub) <= 2.18 or 2.80 <= lag / float(sub) <= 3.20)
+                    for sub in maj_lags
+                )
+            ] or maj_lags
+            best_lag = (
+                max(fund_maj_lags, key=lambda l: float(ac[l] + 0.35 * ac[2 * l]))
+                if fund_maj_lags
+                else None
+            )
+            if best_lag is None:
+                return None, 0.0
+            return _subpixel_peak(ac, best_lag), float(np.clip(ac[best_lag], 0.0, 1.0))
+
+        x_maj, x_mconf = _major_square_axis(0)
+        y_maj, y_mconf = _major_square_axis(1)
+        if (
+            x_maj is not None
+            and y_maj is not None
+            and abs(x_maj - y_maj) / max(x_maj, y_maj) <= 0.15
+            and min(x_mconf, y_mconf) >= 0.55
+        ):
+            major_grid_px = float((x_maj + y_maj) / 2.0)
+            major_grid_conf = float(min(x_mconf, y_mconf) * (0.65 + 0.35 * morphology_support))
+
     return GridMetrics(
         detected=detected,
         small_horizontal_px=y_small,
@@ -904,6 +1168,8 @@ def detect_ecg_grid(image: np.ndarray) -> GridMetrics:
         vertical_line_count=vertical_count,
         confidence=calibrated_confidence,
         failure_reason=failure_reason,
+        major_grid_px=major_grid_px,
+        major_grid_confidence=major_grid_conf,
     )
 
 
@@ -1096,6 +1362,32 @@ def _detect_rectangular_pulses(
     return detections
 
 
+def _pulse_has_dark_ink(
+    max_channel: np.ndarray,
+    bg_max: np.ndarray,
+    pulse: PulseDetection,
+) -> bool:
+    """Reject pink/red grid boxes mistaken for calibration pulses; verify dark neutral ink on perimeter."""
+    h_img, w_img = max_channel.shape[:2]
+    x0 = max(0, pulse.x - 1)
+    y0 = max(0, pulse.y - 1)
+    x1 = min(w_img, pulse.x + pulse.width + 1)
+    y1 = min(h_img, pulse.y + pulse.height + 1)
+    if x1 - x0 < 4 or y1 - y0 < 6:
+        return False
+    band = max(2, min(4, pulse.width // 5))
+    left_slice = (bg_max[y0:y1, x0 : min(x1, x0 + band)] - max_channel[y0:y1, x0 : min(x1, x0 + band)])
+    right_slice = (bg_max[y0:y1, max(x0, x1 - band) : x1] - max_channel[y0:y1, max(x0, x1 - band) : x1])
+    top_slice = (bg_max[y0 : min(y1, y0 + band), x0:x1] - max_channel[y0 : min(y1, y0 + band), x0:x1])
+    bg_ref = float(np.percentile(bg_max[y0:y1, x0:x1], 80))
+    l_drop = float(np.percentile(left_slice, 80))
+    r_drop = float(np.percentile(right_slice, 80))
+    t_drop = float(np.percentile(top_slice, 80))
+    rel_ok = min(l_drop, r_drop, t_drop) / max(bg_ref, 32.0) >= 0.30
+    abs_ok = min(l_drop, r_drop, t_drop) >= 24.0
+    return bool(rel_ok and abs_ok)
+
+
 def detect_calibration_pulses(
     image: np.ndarray,
     pixels_per_mm: float | None,
@@ -1103,17 +1395,67 @@ def detect_calibration_pulses(
     """Find square 1 mV calibration marks using connected components and rectangular pulse geometry."""
     if pixels_per_mm is None or pixels_per_mm <= 0:
         return ()
+    max_ch = np.max(image, axis=2).astype(np.float32)
+    k = max(9, int(round(pixels_per_mm * 2.5)) | 1)
+    k = min(k, max(3, (min(max_ch.shape[:2]) // 2) | 1))
+    if k % 2 == 0:
+        k = max(3, k - 1)
+    bg_max = cv2.morphologyEx(
+        max_ch.astype(np.uint8), cv2.MORPH_CLOSE, np.ones((k, k), dtype=np.uint8)
+    ).astype(np.float32)
+    bgr_i = image.astype(np.int16)
+    is_pink = ((bgr_i[..., 2] - bgr_i[..., 1]) >= 12) & (max_ch >= bg_max * 0.58)
+
     contrast = _ink_contrast(image, pixels_per_mm)
-    thresh = float(np.clip(np.percentile(contrast, 99) * 0.32, 42.0, 78.0))
-    binary_ink = (contrast >= thresh).astype(np.uint8) * 255
+    thresh = float(np.clip(np.percentile(contrast, 99) * 0.36, 56.0, 92.0))
+    binary_ink = ((contrast >= thresh) & (~is_pink)).astype(np.uint8) * 255
     detections = _detect_connected_pulses(image, pixels_per_mm)
+    # A page-wide percentile can hide faint pulses on the shadowed side of a photo.
+    # Re-evaluate overlapping local tiles with the same contrast and physical-size
+    # limits, then let the existing dark-ink and row-alignment checks decide.
+    local_h = max(180, int(round(image.shape[0] * 0.34)))
+    local_w = max(180, int(round(image.shape[1] * 0.34)))
+    step_y = max(1, int(round(local_h * 0.65)))
+    step_x = max(1, int(round(local_w * 0.65)))
+    local_contrast = _ink_contrast(image, pixels_per_mm)
+    y_starts = sorted(set(range(0, max(1, image.shape[0] - local_h + 1), step_y)) | {max(0, image.shape[0] - local_h)})
+    x_starts = sorted(set(range(0, max(1, image.shape[1] - local_w + 1), step_x)) | {max(0, image.shape[1] - local_w)})
+    for y0 in y_starts:
+        for x0 in x_starts:
+            y1, x1 = min(image.shape[0], y0 + local_h), min(image.shape[1], x0 + local_w)
+            tile = local_contrast[y0:y1, x0:x1]
+            if tile.size == 0:
+                continue
+            local_thresh = float(np.clip(np.percentile(tile, 99) * 0.32, 42.0, 78.0))
+            binary_tile = (tile >= local_thresh).astype(np.uint8) * 255
+            count, _, stats, _ = cv2.connectedComponentsWithStats(binary_tile, connectivity=8)
+            for cx, cy, cw, ch, area in stats[1:count]:
+                width_mm, height_mm = cw / pixels_per_mm, ch / pixels_per_mm
+                if (
+                    3.2 <= width_mm <= 7.8
+                    and 7.5 <= height_mm <= 13.0
+                    and area >= pixels_per_mm * pixels_per_mm * 1.8
+                ):
+                    detections.append(
+                        PulseDetection(
+                            x=int(x0 + cx),
+                            y=int(y0 + cy),
+                            width=int(cw),
+                            height=int(ch),
+                            confidence=_score_pulse_box(width_mm, height_mm),
+                        )
+                    )
     detections.extend(_detect_rectangular_pulses(binary_ink, pixels_per_mm))
-    if len(detections) < 3:
-        # Fallback on raw grayscale threshold for low-contrast scans.
-        gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
-        threshold = int(min(155, max(100, np.percentile(gray, 25) - 10)))
-        binary = cv2.threshold(gray, threshold, 255, cv2.THRESH_BINARY_INV)[1]
-        detections.extend(_detect_rectangular_pulses(binary, pixels_per_mm))
+    verified = [c for c in detections if _pulse_has_dark_ink(max_ch, bg_max, c)]
+    if len(verified) < 3:
+        # Illumination-normalized fallback for low-contrast scans without turning shadows solid black.
+        gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY).astype(np.float32)
+        sigma = max(12.0, min(gray.shape) * 0.035)
+        bg_g = cv2.GaussianBlur(gray, (0, 0), sigmaX=sigma, sigmaY=sigma)
+        norm_g = np.clip(gray / np.maximum(bg_g, 24.0) * 235.0, 0.0, 255.0).astype(np.uint8)
+        threshold = int(min(185, max(120, np.percentile(norm_g, 20) + 15)))
+        binary = ((norm_g <= threshold) & (~is_pink)).astype(np.uint8) * 255
+        fallback_dets = _detect_rectangular_pulses(binary, pixels_per_mm)
         count, _, stats, _ = cv2.connectedComponentsWithStats(binary, connectivity=8)
         for x, y, width, height, area in stats[1:count]:
             width_mm = width / pixels_per_mm
@@ -1123,7 +1465,7 @@ def detect_calibration_pulses(
                 and 7.5 <= height_mm <= 13.0
                 and area >= pixels_per_mm * pixels_per_mm * 1.8
             ):
-                detections.append(
+                fallback_dets.append(
                     PulseDetection(
                         x=int(x),
                         y=int(y),
@@ -1132,10 +1474,11 @@ def detect_calibration_pulses(
                         confidence=_score_pulse_box(width_mm, height_mm),
                     )
                 )
+        verified.extend(c for c in fallback_dets if _pulse_has_dark_ink(max_ch, bg_max, c))
 
     # Deduplicate overlapping detections via IoU NMS.
     deduped: list[PulseDetection] = []
-    for candidate in sorted(detections, key=lambda mark: mark.confidence, reverse=True):
+    for candidate in sorted(verified, key=lambda mark: mark.confidence, reverse=True):
         if all(_pulse_iou(candidate, kept) <= 0.35 for kept in deduped):
             deduped.append(candidate)
     deduped.sort(key=lambda mark: (mark.y, mark.x))
@@ -1244,7 +1587,7 @@ def _merge_same_line_spans(spans: Sequence[OCRSpan]) -> list[OCRSpan]:
     for i, a in enumerate(ordered):
         ah = max(8.0, a.box[3] - a.box[1])
         acy = (a.box[1] + a.box[3]) / 2.0
-        for b in ordered[i + 1 : i + 5]:
+        for b in ordered[i + 1 : i + 12]:
             bh = max(8.0, b.box[3] - b.box[1])
             bcy = (b.box[1] + b.box[3]) / 2.0
             if abs(acy - bcy) > max(8.0, 0.55 * min(ah, bh)):
@@ -1283,7 +1626,20 @@ def _explicit_lead_hits(
         center_x, center_y = (x0 + x1) / 2, (y0 + y1) / 2
         if not (0.06 * height <= center_y <= 0.94 * height):
             continue
-        if not (0.03 * width <= center_x <= 0.96 * width):
+        left_edge_label = span.source.startswith("label-column-limb")
+        min_label_x = -16.0 if left_edge_label else 0.03 * width
+        if not (min_label_x <= center_x <= 0.96 * width):
+            continue
+        span_area = max(1.0, (x1 - x0) * (y1 - y0))
+        if any(
+            (
+                max(0.0, min(x1, p.x + p.width) - max(x0, p.x))
+                * max(0.0, min(y1, p.y + p.height) - max(y0, p.y))
+            )
+            / span_area
+            > 0.35
+            for p in calibration_rows
+        ):
             continue
         in_label_zone = span.source.startswith("label-")
         near_pulse = any(
@@ -1315,116 +1671,156 @@ def _explicit_lead_hits(
 
 
 def _ocr_metadata_bands(image: np.ndarray) -> list[OCRSpan]:
-    """Run targeted illumination-normalized OCR on header and footer calibration strips."""
+    """Run tiled illumination-normalized OCR on header and footer calibration strips."""
     height, width = image.shape[:2]
     if min(height, width) < 120:
         return []
     pad = 16
     bands = (
-        ("metadata-header", 0, int(height * 0.18)),
-        ("metadata-footer", int(height * 0.76), height),
+        ("metadata-header", 0, int(height * 0.22)),
+        ("metadata-footer", int(height * 0.68), height),
     )
     spans: list[OCRSpan] = []
+    max_tile_w = 1540
+    tile_step = 1200
     for source, y0, y1 in bands:
         crop = image[y0:y1, :]
         if crop.size == 0:
             continue
-        norm = _normalize_ink_for_ocr(crop)
-        scale = min(1.8, 1600.0 / float(max(norm.shape[:2])))
-        if abs(scale - 1.0) > 0.08:
-            resized = cv2.resize(norm, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
-        else:
-            scale = 1.0
-            resized = norm
-        raw_spans = _parse_ocr(
-            _ocr_engine()(resized, use_cls=False),
-            source=source,
-            scale=scale,
-            offset=(-pad, y0 - pad),
-        )
-        merged = _merge_same_line_spans(raw_spans)
-        band_txt = " ".join(s.text for s in merged)
-        if not (_SPEED_PATTERN.search(band_txt) and _GAIN_PATTERN.search(band_txt)):
-            otsu = cv2.threshold(norm, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)[1]
-            otsu_scale = max(scale, min(2.2, 2000.0 / float(max(norm.shape[:2]))))
-            otsu_img = (
-                cv2.resize(otsu, None, fx=otsu_scale, fy=otsu_scale, interpolation=cv2.INTER_CUBIC)
-                if abs(otsu_scale - 1.0) > 0.08
-                else otsu
+        x_starts = list(range(0, max(1, width - tile_step + 1), tile_step)) if width > max_tile_w else [0]
+        if x_starts[-1] + max_tile_w < width:
+            x_starts.append(max(0, width - max_tile_w))
+        band_merged: list[OCRSpan] = []
+        for x0 in x_starts:
+            x1 = min(width, x0 + max_tile_w) if width > max_tile_w else width
+            tile = crop[:, x0:x1]
+            norm = _normalize_ink_for_ocr(tile)
+            scale = min(1.8, max(1.15, 320.0 / float(max(tile.shape[0], 1))))
+            scale = min(scale, 1150.0 / float(max(norm.shape[:2])))
+            scale = max(1.0, scale)
+            resized = (
+                cv2.resize(norm, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
+                if scale > 1.05
+                else norm
             )
-            extra = _parse_ocr(
-                _ocr_engine()(otsu_img, use_cls=False),
+            raw_spans = _parse_ocr(
+                _ocr_engine()(resized, use_cls=False),
                 source=source,
-                scale=otsu_scale if abs(otsu_scale - 1.0) > 0.08 else 1.0,
-                offset=(-pad, y0 - pad),
+                scale=scale if scale > 1.05 else 1.0,
+                offset=(x0 - pad, y0 - pad),
             )
-            merged.extend(_merge_same_line_spans(extra))
-        spans.extend(merged)
+            band_merged.extend(_merge_same_line_spans(raw_spans))
+        band_txt = " ".join(s.text for s in band_merged)
+        if not (_SPEED_PATTERN.search(band_txt) and _GAIN_PATTERN.search(band_txt)):
+            for x0 in x_starts:
+                x1 = min(width, x0 + max_tile_w) if width > max_tile_w else width
+                tile = crop[:, x0:x1]
+                norm = _normalize_ink_for_ocr(tile)
+                otsu = cv2.threshold(norm, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)[1]
+                otsu_scale = min(2.0, max(1.25, 360.0 / float(max(tile.shape[0], 1))))
+                otsu_scale = min(otsu_scale, 1250.0 / float(max(norm.shape[:2])))
+                otsu_scale = max(1.0, otsu_scale)
+                otsu_img = (
+                    cv2.resize(otsu, None, fx=otsu_scale, fy=otsu_scale, interpolation=cv2.INTER_CUBIC)
+                    if otsu_scale > 1.05
+                    else otsu
+                )
+                extra = _parse_ocr(
+                    _ocr_engine()(otsu_img, use_cls=False),
+                    source=source,
+                    scale=otsu_scale if otsu_scale > 1.05 else 1.0,
+                    offset=(x0 - pad, y0 - pad),
+                )
+                band_merged.extend(_merge_same_line_spans(extra))
+        spans.extend(band_merged)
     return spans
 
 
 def _ocr_label_columns(
     image: np.ndarray,
     calibration_rows: Sequence[PulseDetection] = (),
+    layout_rows: Sequence[float] = (),
 ) -> list[OCRSpan]:
     height, width = image.shape[:2]
     spans: list[OCRSpan] = []
     pad = 16
-    if calibration_rows:
+    left_aligned_pulses = bool(
+        calibration_rows
+        and max(pulse.x for pulse in calibration_rows) <= width * 0.28
+    )
+    if calibration_rows and left_aligned_pulses:
         y0 = max(
             0,
-            min(int(pulse.baseline_y - pulse.height * 1.2) for pulse in calibration_rows),
+            min(
+                int(pulse.baseline_y - max(pulse.height * 2.4, 80.0))
+                for pulse in calibration_rows
+            ),
         )
         y1 = min(
-            height,
-            max(int(pulse.baseline_y + pulse.height * 0.5) for pulse in calibration_rows),
+            int(height * 0.92),
+            max(
+                max(int(pulse.baseline_y + pulse.height * 0.6) for pulse in calibration_rows)
+                + (int(height * 0.24) if len(calibration_rows) == 3 else 0),
+                y0 + 120,
+            ),
         )
     else:
         y0, y1 = int(height * 0.10), int(height * 0.90)
 
-    if len(calibration_rows) >= 10:
-        pulse_right = max(pulse.x + pulse.width for pulse in calibration_rows)
-        left_x0 = max(0, pulse_right + 1)
-        left_x1 = min(int(width * 0.28), left_x0 + max(110, int(width * 0.08)))
+    if left_aligned_pulses and len(calibration_rows) >= 10:
+        pulse_left = min(pulse.x for pulse in calibration_rows)
+        left_x0 = max(0, pulse_left - max(50, int(width * 0.04)))
+        left_x1 = min(int(width * 0.28), max(pulse.x + pulse.width for pulse in calibration_rows) + max(110, int(width * 0.08)))
         columns: tuple[tuple[str, int, int, int, int], ...] = (
             ("label-column-limb", left_x0, left_x1, y0, y1),
         )
-    elif len(calibration_rows) in (3, 4):
-        pulse_right = max(pulse.x + pulse.width for pulse in calibration_rows)
-        col_w = max(105, int(width * 0.08))
-        c0 = max(0, pulse_right + 1)
+    elif left_aligned_pulses and len(calibration_rows) in (3, 4):
+        pulse_left = min(pulse.x for pulse in calibration_rows)
+        col_w = max(120, int(width * 0.11))
+        c0 = max(0, pulse_left - max(45, int(width * 0.04)))
         columns = (
-            ("label-column-0", c0, min(int(width * 0.25), c0 + col_w), y0, y1),
-            ("label-column-1", int(width * 0.24), min(int(width * 0.50), int(width * 0.24) + col_w), y0, y1),
-            ("label-column-2", int(width * 0.48), min(int(width * 0.74), int(width * 0.48) + col_w), y0, y1),
-            ("label-column-3", int(width * 0.71), min(int(width * 0.96), int(width * 0.71) + col_w), y0, y1),
+            ("label-column-0", c0, min(int(width * 0.27), c0 + col_w), y0, y1),
+            ("label-column-1", int(width * 0.23), min(int(width * 0.50), int(width * 0.23) + col_w), y0, y1),
+            ("label-column-2", int(width * 0.47), min(int(width * 0.74), int(width * 0.47) + col_w), y0, y1),
+            ("label-column-3", int(width * 0.70), min(int(width * 0.97), int(width * 0.70) + col_w), y0, y1),
         )
-    elif calibration_rows:
-        pulse_right = max(pulse.x + pulse.width for pulse in calibration_rows[:6])
-        left_x0 = max(0, pulse_right + 1)
-        left_x1 = min(int(width * 0.26), left_x0 + max(105, int(width * 0.045)))
-        right_x0 = int(width * 0.49)
-        right_x1 = min(width, right_x0 + max(105, int(width * 0.045)))
+    elif left_aligned_pulses and len(calibration_rows) >= 5:
+        pulse_left = min(pulse.x for pulse in calibration_rows[:6])
+        left_x0 = max(0, pulse_left - max(45, int(width * 0.04)))
+        left_x1 = min(int(width * 0.27), max(pulse.x + pulse.width for pulse in calibration_rows[:6]) + max(105, int(width * 0.06)))
+        right_x0 = int(width * 0.47)
+        right_x1 = min(width, right_x0 + max(115, int(width * 0.08)))
         columns = (
             ("label-column-limb", left_x0, left_x1, y0, y1),
             ("label-column-chest", right_x0, right_x1, y0, y1),
         )
     else:
         columns = (
-            ("label-column-limb", int(width * 0.02), int(width * 0.25), y0, y1),
-            ("label-column-q1", int(width * 0.22), int(width * 0.49), y0, y1),
-            ("label-column-chest", int(width * 0.46), int(width * 0.73), y0, y1),
-            ("label-column-q3", int(width * 0.69), int(width * 0.96), y0, y1),
+            ("label-column-limb", 0, int(width * 0.26), y0, y1),
+            ("label-column-q1", int(width * 0.22), int(width * 0.50), y0, y1),
+            ("label-column-chest", int(width * 0.46), int(width * 0.74), y0, y1),
+            ("label-column-q3", int(width * 0.69), int(width * 0.97), y0, y1),
         )
 
-    def _scan_crop(source: str, x0: int, x1: int, cy0: int, cy1: int) -> list[OCRSpan]:
+    def _scan_crop(
+        source: str,
+        x0: int,
+        x1: int,
+        cy0: int,
+        cy1: int,
+        *,
+        use_otsu: bool = False,
+        scale_override: float | None = None,
+    ) -> list[OCRSpan]:
         if x1 <= x0 or cy1 <= cy0:
             return []
         crop = image[cy0:cy1, x0:x1]
         if crop.size == 0:
             return []
         norm = _normalize_ink_for_ocr(crop)
-        target_scale = 2.0 if min(crop.shape[:2]) < 260 else 1.35
+        if use_otsu:
+            norm = cv2.threshold(norm, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)[1]
+        target_scale = scale_override or (2.0 if min(crop.shape[:2]) < 260 else 1.35)
         target_scale = min(target_scale, 2800.0 / float(max(norm.shape[:2])))
         target_scale = max(1.0, target_scale)
         enlarged = (
@@ -1442,12 +1838,26 @@ def _ocr_label_columns(
 
     for source, x0, x1, cy0, cy1 in columns:
         col_spans = _scan_crop(source, x0, x1, cy0, cy1)
-        if not calibration_rows and not col_spans and (cy1 - cy0) >= 300:
-            # Retry upper/lower sub-bands only for columns where full-strip scan found zero leads.
-            y_mid = (cy0 + cy1) // 2
-            y_overlap = max(20, int(height * 0.04))
-            col_spans.extend(_scan_crop(source, x0, x1, cy0, min(cy1, y_mid + y_overlap)))
-            col_spans.extend(_scan_crop(source, x0, x1, max(cy0, y_mid - y_overlap), cy1))
+        unique_col_leads = {
+            _normalize_lead_token(s.text, allow_label_zone_aliases=True)
+            for s in col_spans
+        } - {None}
+        expected_per_col = 3 if len(columns) >= 4 else 6
+        if (
+            len(unique_col_leads) < expected_per_col
+            and (cy1 - cy0) >= 900
+            and (calibration_rows or col_spans)
+        ):
+            # Tile tall columns into overlapping vertical windows so RapidOCR DBNet does not downscale small labels.
+            tile_h = max(480, min(680, (cy1 - cy0) // 2 + 80))
+            step = max(320, tile_h - 110)
+            wy = cy0
+            while wy < cy1:
+                wy_end = min(cy1, wy + tile_h)
+                col_spans.extend(_scan_crop(source, x0, x1, wy, wy_end))
+                if wy_end >= cy1:
+                    break
+                wy += step
         unique_col_leads = {
             _normalize_lead_token(s.text, allow_label_zone_aliases=True)
             for s in col_spans
@@ -1455,7 +1865,7 @@ def _ocr_label_columns(
         if calibration_rows and len(unique_col_leads) < min(len(calibration_rows), 6):
             seen_leads: set[str] = set()
             for pulse in calibration_rows:
-                row_y0 = max(0, int(pulse.baseline_y - pulse.height * 1.2))
+                row_y0 = max(0, int(pulse.baseline_y - max(pulse.height * 2.4, 80.0)))
                 row_y1 = min(height, int(pulse.baseline_y + pulse.height * 0.5))
                 in_row = [s for s in col_spans if row_y0 <= (s.box[1] + s.box[3]) / 2 <= row_y1]
                 row_lead = (
@@ -1500,6 +1910,47 @@ def _ocr_label_columns(
                     )
                 col_spans.extend(row_spans)
         spans.extend(col_spans)
+
+    if len(layout_rows) == 6:
+        row_gaps = np.diff(np.asarray(layout_rows, dtype=float))
+        label_columns = (
+            ("layout-row-limb", 0, int(width * 0.08)),
+            ("layout-row-chest", int(width * 0.48), int(width * 0.58)),
+        )
+        for row_index, baseline in enumerate(layout_rows):
+            adjacent_gaps = [
+                gap
+                for gap in (
+                    row_gaps[row_index - 1] if row_index else None,
+                    row_gaps[row_index] if row_index < len(row_gaps) else None,
+                )
+                if gap is not None and gap > 0
+            ]
+            if not adjacent_gaps:
+                continue
+            row_gap = min(adjacent_gaps)
+            row_y0 = max(0, int(baseline - row_gap * 0.38))
+            row_y1 = min(height, int(baseline - row_gap * 0.08))
+            for source, x0, x1 in label_columns:
+                already_recognized = any(
+                    span.confidence >= 0.72
+                    and x0 <= (span.box[0] + span.box[2]) / 2 <= x1
+                    and abs((span.box[1] + span.box[3]) / 2 - baseline)
+                    <= row_gap * 0.55
+                    for span in spans
+                )
+                if already_recognized:
+                    continue
+                spans.extend(
+                    _scan_crop(
+                        source,
+                        x0,
+                        x1,
+                        row_y0,
+                        row_y1,
+                        scale_override=4.0,
+                    )
+                )
     return spans
 
 
@@ -1728,6 +2179,58 @@ def _detect_waveform_row_baselines(
     return [float(y0 + p) for p in peaks[:12]]
 
 
+def _detect_layout_only_six_row_baselines(image: np.ndarray) -> list[float]:
+    """Find six paired trace rows from dark-ink bands without estimating physical scale."""
+    height, width = image.shape[:2]
+    if height < 360 or width < 600:
+        return []
+
+    gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+    y0, y1 = int(height * 0.04), int(height * 0.97)
+    x0, x1 = int(width * 0.55), int(width * 0.99)
+    roi = gray[y0:y1, x0:x1]
+    _, ink = cv2.threshold(
+        roi,
+        0,
+        255,
+        cv2.THRESH_BINARY_INV + cv2.THRESH_OTSU,
+    )
+    row_energy = np.count_nonzero(ink, axis=1).astype(np.float32) / float(ink.shape[1])
+    smooth_width = max(5, int(round(height * 0.011)) | 1)
+    smooth_kernel = np.ones(smooth_width, dtype=np.float32) / float(smooth_width)
+    smoothed = np.convolve(row_energy, smooth_kernel, mode="same")
+    floor = max(0.005, float(np.max(smoothed)) * 0.25)
+    min_separation = max(12, int(round(height * 0.075)))
+    candidates = [
+        idx
+        for idx in range(1, len(smoothed) - 1)
+        if smoothed[idx] >= floor
+        and smoothed[idx] >= smoothed[idx - 1]
+        and smoothed[idx] >= smoothed[idx + 1]
+    ]
+
+    peaks: list[int] = []
+    for idx in sorted(candidates, key=lambda item: smoothed[item], reverse=True):
+        if all(abs(idx - peak) >= min_separation for peak in peaks):
+            peaks.append(idx)
+        if len(peaks) == 6:
+            break
+    if len(peaks) != 6:
+        return []
+
+    rows = np.asarray(sorted(y0 + peak for peak in peaks), dtype=float)
+    gaps = np.diff(rows)
+    if (
+        float(rows[-1] - rows[0]) < height * 0.5
+        or float(gaps[0]) < height * 0.08
+        or float(np.max(gaps) / np.min(gaps)) > 1.4
+        or float(np.min([smoothed[peak] for peak in peaks]))
+        < float(np.max(smoothed)) * 0.35
+    ):
+        return []
+    return rows.tolist()
+
+
 def _assign_layout_regions(
     hits: Sequence[tuple[str, float, tuple[float, float, float, float], str]],
     row_pulses: Sequence[PulseDetection],
@@ -1752,11 +2255,14 @@ def _assign_layout_regions(
     for lead, conf, _, _ in explicit_hits:
         explicit_by_lead[lead] = max(explicit_by_lead.get(lead, 0.0), conf)
 
+    layout_only = pixels_per_mm is None
     use_pulses = len(row_pulses) >= 3
     if use_pulses:
         row_anchors: list[tuple[float, int, int]] = [
             (pulse.baseline_y, pulse.x, pulse.width) for pulse in row_pulses
         ]
+    elif layout_only and len(waveform_baselines) == 6:
+        row_anchors = [(by, int(image_width * 0.065), 0) for by in waveform_baselines]
     elif len(explicit_by_lead) >= 4 and len(waveform_baselines) >= 3:
         row_anchors = [(by, int(image_width * 0.065), 0) for by in waveform_baselines]
     else:
@@ -1785,19 +2291,38 @@ def _assign_layout_regions(
         if (row, col) not in col4_hits or conf > col4_hits[(row, col)][1]:
             col4_hits[(row, col)] = (lead, conf, box)
 
+    matched_3x4 = sum(
+        1
+        for (r_idx, c_idx), (lead, _, _) in col4_hits.items()
+        if c_idx < len(_LAYOUT_3X4_COLS)
+        and r_idx < len(_LAYOUT_3X4_COLS[c_idx])
+        and _LAYOUT_3X4_COLS[c_idx][r_idx] == lead
+    )
     has_four_col_evidence = any(col in (1, 3) for _, col in col4_hits)
     col2_hits = {
         min(1, max(0, int(((box[0] + box[2]) / 2) / (image_width / 2.0))))
         for _, _, box, _ in explicit_hits
     }
 
-    if len(row_anchors) >= 11 and (use_pulses or len(explicit_by_lead) >= 4):
+    if layout_only:
+        if (
+            len(row_anchors) != 6
+            or len(explicit_by_lead) < 6
+            or len(col2_hits) != 2
+        ):
+            return "unconfirmed", [], explicit_by_lead, {}, []
+        main_anchors = row_anchors
+        rhythm_anchors = []
+        layout_name = "6x2"
+        col_count = 2
+    elif len(row_anchors) >= 11 and (use_pulses or len(explicit_by_lead) >= 4):
         layout_name = "12x1"
         main_anchors = row_anchors[:12]
         rhythm_anchors = row_anchors[12:]
         col_count = 1
     elif (
         (len(row_anchors) in (3, 4, 5) and (has_four_col_evidence or len({col for _, col in col4_hits}) >= 3))
+        or (len(row_anchors) == 6 and has_four_col_evidence and matched_3x4 >= 5)
         or (not use_pulses and len({col for _, col in col4_hits}) >= 3 and len(row_anchors) >= 3)
     ):
         main_anchors = row_anchors[:3]
@@ -1812,24 +2337,71 @@ def _assign_layout_regions(
     else:
         return "unconfirmed", [], explicit_by_lead, {}, []
 
-    cells: dict[tuple[int, int], tuple[str, float, str, tuple[float, float, float, float] | None]] = {}
+    cell_candidates: dict[
+        tuple[int, int],
+        list[tuple[str, float, str, tuple[float, float, float, float] | None]],
+    ] = {}
     for lead, conf, box, _ in explicit_hits:
         cx, cy = (box[0] + box[2]) / 2, (box[1] + box[3]) / 2
         row = _nearest_row(cy)
         if row is None or row >= len(main_anchors):
             continue
         col = 0 if col_count == 1 else min(col_count - 1, max(0, int(cx / (image_width / col_count))))
-        if (row, col) not in cells or conf > cells[(row, col)][1]:
-            cells[(row, col)] = (lead, conf, "OCR", box)
+        cell_candidates.setdefault((row, col), []).append((lead, conf, "OCR", box))
+
+    cells: dict[tuple[int, int], tuple[str, float, str, tuple[float, float, float, float] | None]] = {
+        key: max(candidates, key=lambda item: item[1])
+        for key, candidates in cell_candidates.items()
+    }
 
     # Verify OCR-placed lead positions agree with standard layout geometry; reject unsupported arrangements.
-    expected_map = (
-        _LAYOUT_3X4_COLS
-        if col_count == 4
-        else (_LIMB_LEADS, _CHEST_LEADS)
-        if col_count == 2
-        else (MODEL_LEADS,)
-    )
+    if col_count == 2 and layout_only:
+        expected_maps = (
+            (_LIMB_LEADS, _CHEST_LEADS),
+            _LAYOUT_6X2_ROW_PAIRED_COLS,
+        )
+        expected_map = max(
+            expected_maps,
+            key=lambda candidate: sum(
+                1
+                for (r_idx, c_idx), (lead, _, _, _) in cells.items()
+                if c_idx < len(candidate)
+                and r_idx < len(candidate[c_idx])
+                and candidate[c_idx][r_idx] == lead
+            ),
+        )
+    else:
+        expected_map = (
+            _LAYOUT_3X4_COLS
+            if col_count == 4
+            else (_LIMB_LEADS, _CHEST_LEADS)
+            if col_count == 2
+            else (MODEL_LEADS,)
+        )
+    # When overlapping OCR passes on the same label box disagree (e.g. "LeadII" vs "LeadIIl"),
+    # prefer an explicit candidate matching the layout slot over a duplicate of another cell.
+    for (r_idx, c_idx), (cur_lead, _, _, cur_box) in list(cells.items()):
+        if not (c_idx < len(expected_map) and r_idx < len(expected_map[c_idx])):
+            continue
+        expected = expected_map[c_idx][r_idx]
+        if cur_lead == expected:
+            continue
+        is_duplicate = any(
+            other_key != (r_idx, c_idx) and other_val[0] == cur_lead
+            for other_key, other_val in cells.items()
+        )
+        if not is_duplicate or cur_box is None:
+            continue
+        matching_expected = [
+            cand
+            for cand in cell_candidates[(r_idx, c_idx)]
+            if cand[0] == expected
+            and cand[3] is not None
+            and min(cand[3][2], cur_box[2]) > max(cand[3][0], cur_box[0])
+            and min(cand[3][3], cur_box[3]) > max(cand[3][1], cur_box[1])
+        ]
+        if matching_expected:
+            cells[(r_idx, c_idx)] = max(matching_expected, key=lambda item: item[1])
     matched_expected = sum(
         1
         for (r_idx, c_idx), (lead, _, _, _) in cells.items()
@@ -1841,20 +2413,20 @@ def _assign_layout_regions(
     if len(cells) < 4 or matched_expected / max(len(cells), 1) < required_ratio:
         return "unconfirmed", [], explicit_by_lead, {}, []
 
+    if layout_only:
+        row_coverage = {r_idx for r_idx, _ in cells}
+        column_counts = {
+            c_idx: sum(1 for _, cell_col in cells if cell_col == c_idx)
+            for c_idx in range(2)
+        }
+        if len(row_coverage) != 6 or min(column_counts.values()) < 2:
+            return "unconfirmed", [], explicit_by_lead, {}, []
+
     inferred_by_lead: dict[str, float] = {}
     if col_count == 4:
         present_cols = {c for _, c in cells}
         if len(present_cols) >= 2:
             for c_idx, expected_col in enumerate(_LAYOUT_3X4_COLS):
-                for r_idx, expected in enumerate(expected_col):
-                    if (r_idx, c_idx) not in cells and expected not in explicit_by_lead:
-                        cells[(r_idx, c_idx)] = (expected, 0.45, "layout-inferred", None)
-                        inferred_by_lead[expected] = 0.45
-    elif col_count == 2:
-        has_left = any(c == 0 for _, c in cells)
-        has_right = any(c == 1 for _, c in cells)
-        if has_left and has_right:
-            for c_idx, expected_col in enumerate((_LIMB_LEADS, _CHEST_LEADS)):
                 for r_idx, expected in enumerate(expected_col):
                     if (r_idx, c_idx) not in cells and expected not in explicit_by_lead:
                         cells[(r_idx, c_idx)] = (expected, 0.45, "layout-inferred", None)
@@ -2005,6 +2577,88 @@ def _assign_layout_regions(
             )
 
     return layout_name, regions, explicit_by_lead, inferred_by_lead, rhythm_regions
+
+
+def _assign_individual_lead_regions(
+    hits: Sequence[tuple[str, float, tuple[float, float, float, float], str]],
+    row_anchors: Sequence[tuple[float, int, int]],
+    image_width: int,
+    image_height: int,
+    pixels_per_mm: float,
+    speed: float | None,
+) -> list[LeadRegion]:
+    """Build local ROIs from explicit label evidence without confirming a page layout.
+
+    Each returned region is tied to an OCR-confirmed lead label and a measured row
+    anchor. Missing labels are deliberately left missing. A row's next recognized
+    label bounds its segment; the last recognized segment ends at the paper edge.
+    """
+    if pixels_per_mm <= 0 or not row_anchors:
+        return []
+    explicit = [
+        (lead, conf, box)
+        for lead, conf, box, source in hits
+        if source != "ambiguous-layout-anchor" and conf >= 0.72
+    ]
+    if not explicit:
+        return []
+    row_baselines = np.asarray([item[0] for item in row_anchors], dtype=float)
+    gaps = np.diff(row_baselines)
+    typical_gap = float(np.median(gaps[gaps > 0])) if np.any(gaps > 0) else image_height / 6
+    assigned: dict[int, list[tuple[str, float, tuple[float, float, float, float]]]] = {}
+    for lead, confidence, box in explicit:
+        center_y = (box[1] + box[3]) / 2.0
+        row_idx = int(np.argmin(np.abs(row_baselines - center_y)))
+        if abs(row_baselines[row_idx] - center_y) > 0.55 * typical_gap:
+            continue
+        assigned.setdefault(row_idx, []).append((lead, confidence, box))
+
+    regions: list[LeadRegion] = []
+    left_edge = int(image_width * 0.02)
+    right_edge = int(image_width * 0.96)
+    for row_idx, row_hits in assigned.items():
+        baseline_y, pulse_x, pulse_width = row_anchors[row_idx]
+        prev_gap = row_baselines[row_idx] - row_baselines[row_idx - 1] if row_idx else None
+        next_gap = row_baselines[row_idx + 1] - row_baselines[row_idx] if row_idx + 1 < len(row_baselines) else None
+        adjacent = [gap for gap in (prev_gap, next_gap) if gap is not None and gap > 0]
+        half_height = int(max(12 * pixels_per_mm, (min(adjacent) if adjacent else typical_gap) * 0.46))
+        y0 = max(0, int(baseline_y - half_height))
+        y1 = min(image_height, int(baseline_y + half_height))
+        row_hits.sort(key=lambda item: (item[2][0] + item[2][2]) / 2.0)
+        for index, (lead, confidence, box) in enumerate(row_hits):
+            label_right = int(np.ceil(box[2]))
+            # For the first segment, avoid including its calibration pulse.
+            x0 = max(label_right + 2, left_edge)
+            if index == 0:
+                x0 = max(x0, pulse_x + pulse_width + int(2 * pixels_per_mm))
+            if index + 1 < len(row_hits):
+                next_box = row_hits[index + 1][2]
+                x1 = int(np.floor(next_box[0])) - int(2 * pixels_per_mm)
+            else:
+                x1 = right_edge - int(2 * pixels_per_mm)
+            if x1 - x0 < int(20 * pixels_per_mm):
+                continue
+            regions.append(
+                LeadRegion(
+                    lead=lead,
+                    label_source="OCR-individual",
+                    label_confidence=confidence,
+                    row_index=row_idx,
+                    x_start=x0,
+                    x_end=x1,
+                    y_start=y0,
+                    y_end=y1,
+                    baseline_y=float(baseline_y),
+                    duration_seconds=(x1 - x0) / (pixels_per_mm * speed) if speed else 0.0,
+                )
+            )
+    # Duplicate OCR candidates must not create multiple ROIs for one standard lead.
+    unique: dict[str, LeadRegion] = {}
+    for region in regions:
+        current = unique.get(region.lead)
+        if current is None or region.label_confidence > current.label_confidence:
+            unique[region.lead] = region
+    return [unique[lead] for lead in MODEL_LEADS if lead in unique]
 
 
 def _select_calibration_rows(
@@ -2294,9 +2948,18 @@ def analyze_ecg_image(
         else []
     )
     pulses = tuple(row_pulses) if grid.pixels_per_mm is not None else ()
+    layout_only_baselines = (
+        _detect_layout_only_six_row_baselines(oriented)
+        if grid.pixels_per_mm is None and not pulses
+        else []
+    )
 
     extra_spans = (
-        _ocr_label_columns(oriented, row_pulses)
+        _ocr_label_columns(
+            oriented,
+            row_pulses,
+            layout_rows=layout_only_baselines,
+        )
         if min(oriented.shape[:2]) >= 180
         else []
     )
@@ -2313,6 +2976,50 @@ def analyze_ecg_image(
     speed, gain, calibration_confidence = _parse_calibration(
         text, all_spans, embedded_text
     )
+    if (
+        grid.pixels_per_mm is None
+        and grid.major_grid_px is not None
+        and grid.major_grid_confidence >= 0.55
+        and speed == 25.0
+        and gain == 10.0
+        and calibration_confidence >= 0.80
+    ):
+        cand_px_mm = float(grid.major_grid_px / 5.0)
+        maj_pulses = detect_calibration_pulses(oriented, cand_px_mm)
+        maj_rows = _select_calibration_rows(maj_pulses)
+        if (
+            len(maj_rows) >= 3
+            and all(
+                3.5 <= (p.width / cand_px_mm) <= 6.8
+                and 8.0 <= (p.height / cand_px_mm) <= 12.2
+                for p in maj_rows
+            )
+        ):
+            grid = GridMetrics(
+                detected=True,
+                small_horizontal_px=cand_px_mm,
+                small_vertical_px=cand_px_mm,
+                large_horizontal_px=grid.major_grid_px,
+                large_vertical_px=grid.major_grid_px,
+                pixels_per_mm=cand_px_mm,
+                horizontal_confidence=grid.horizontal_confidence,
+                vertical_confidence=grid.vertical_confidence,
+                distortion_fraction=grid.distortion_fraction,
+                horizontal_line_count=grid.horizontal_line_count,
+                vertical_line_count=grid.vertical_line_count,
+                confidence=grid.major_grid_confidence,
+                failure_reason=None,
+                major_grid_px=grid.major_grid_px,
+                major_grid_confidence=grid.major_grid_confidence,
+            )
+            detected_pulses = maj_pulses
+            row_pulses = maj_rows
+            pulses = tuple(maj_rows)
+            if len(hits_pre := _explicit_lead_hits(extra_spans, oriented.shape[1], oriented.shape[0], calibration_rows=row_pulses)) < 12:
+                extra_spans = _ocr_label_columns(oriented, row_pulses)
+                all_spans = tuple(_merge_same_line_spans(list(page_spans) + list(extra_spans) + list(metadata_spans)))
+                text = " ".join(span.text for span in all_spans)
+
     if speed is not None and gain is not None and len(pulses) >= 3:
         calibration_confidence = min(
             calibration_confidence,
@@ -2334,8 +3041,8 @@ def analyze_ecg_image(
     height, width = oriented.shape[:2]
     waveform_baselines = (
         _detect_waveform_row_baselines(oriented, grid.pixels_per_mm)
-        if len(pulses) < 3
-        else []
+        if grid.pixels_per_mm is not None and len(pulses) < 3
+        else layout_only_baselines
     )
     detected_layout, regions, explicit_by_lead, inferred_by_lead, rhythm_regions = (
         _assign_layout_regions(
@@ -2348,6 +3055,25 @@ def analyze_ecg_image(
             waveform_baselines=waveform_baselines,
         )
     )
+    row_anchors = (
+        [(pulse.baseline_y, pulse.x, pulse.width) for pulse in row_pulses]
+        if row_pulses
+        else [(baseline, int(width * 0.02), 0) for baseline in waveform_baselines]
+    )
+    if grid.pixels_per_mm is not None:
+        individual_regions = _assign_individual_lead_regions(
+            hits,
+            row_anchors,
+            width,
+            height,
+            grid.pixels_per_mm,
+            speed,
+        )
+        existing_region_leads = {region.lead for region in regions}
+        regions.extend(
+            region for region in individual_regions
+            if region.lead not in existing_region_leads
+        )
     inferred = set(inferred_by_lead)
     lead_confidences = dict(explicit_by_lead)
     for lead, conf in inferred_by_lead.items():
@@ -2364,6 +3090,7 @@ def analyze_ecg_image(
     trace_overlays: dict[
         str, tuple[int, int, int, np.ndarray | None, float | None, tuple[tuple[float, float], ...]]
     ] = {}
+    trace_starts: dict[str, int] = {}
 
     if grid.pixels_per_mm and speed and gain is not None:
         px_mm_speed = float(grid.pixels_per_mm * speed)
@@ -2378,6 +3105,7 @@ def analyze_ecg_image(
             )
             durations[region.lead] = attempt.duration_seconds
             trace_confidences[region.lead] = attempt.pixel_coverage
+            trace_starts[region.lead] = attempt.trace_x_start
             missing_segments[region.lead] = attempt.missing_segments_seconds
             trace_overlays[region.lead] = (
                 attempt.trace_x_start,
@@ -2480,6 +3208,13 @@ def analyze_ecg_image(
         durations[lead] >= 10.0 and len(waveforms.get(lead, ())) >= 5000
         for lead in MODEL_LEADS
     )
+    aligned_time_origins = (
+        set(trace_starts) == set(MODEL_LEADS)
+        and max(trace_starts.values()) - min(trace_starts.values())
+        <= max(1.0, grid.pixels_per_mm * speed / 500.0)
+        if speed is not None and grid.pixels_per_mm is not None
+        else False
+    )
     explicit_labels = (
         len(explicit_by_lead) == 12
         and all(explicit_by_lead.get(lead, 0.0) >= 0.75 for lead in MODEL_LEADS)
@@ -2491,7 +3226,9 @@ def analyze_ecg_image(
         and len(pulses) >= 3
     )
     complete_image_trace_evidence = (
-        exact_ten_seconds
+        detected_layout == "12x1"
+        and exact_ten_seconds
+        and aligned_time_origins
         and explicit_labels
         and confirmed_calibration
         and grid.detected
