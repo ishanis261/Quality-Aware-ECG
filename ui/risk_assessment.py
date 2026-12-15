@@ -8,10 +8,10 @@ from typing import Any
 
 
 EXPECTED_MODELS = (
-    "xgboost",
-    "reliability_guided_xgboost",
-    "reliability_guided_xgboost_full",
     "cnn",
+    "random_forest",
+    "xgboost",
+    "reliability_guided_xgboost_full",
 )
 MODEL_CLASSES = ("NORM", "MI", "STTC", "HYP", "CD")
 ABNORMAL_CLASSES = ("MI", "STTC", "HYP", "CD")

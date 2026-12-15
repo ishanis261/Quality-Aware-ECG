@@ -141,18 +141,16 @@ class SingleLeadImageAnalysisTests(unittest.TestCase):
         self.assertEqual(len(app.file_uploader), 1)
         self.assertTrue(any("never invokes the saved 12-lead models" in item.value for item in app.markdown))
 
-    def test_dashboard_routes_to_the_separate_lead_ii_workflow(self) -> None:
+    def test_dashboard_hides_developer_and_single_lead_navigation(self) -> None:
         app_path = Path(__file__).resolve().parents[1] / "app.py"
         app = AppTest.from_file(str(app_path), default_timeout=60).run()
         self.assertFalse(app.exception, [item.message for item in app.exception])
         navigation = app.sidebar.radio(key="dashboard_navigation")
-        self.assertIn("Lead II image analysis", navigation.options)
-
-        navigation.set_value("Lead II image analysis").run()
-
-        self.assertFalse(app.exception, [item.message for item in app.exception])
-        self.assertIn("Lead II image analysis", [item.value for item in app.title])
-        self.assertEqual(len(app.file_uploader), 1)
+        self.assertNotIn("Lead II image analysis", navigation.options)
+        self.assertNotIn("Research Tools", navigation.options)
+        self.assertNotIn("Model Evaluation", navigation.options)
+        self.assertNotIn("Model Results", navigation.options)
+        self.assertEqual(len(app.toggle), 0)
 
     def test_incomplete_image_dashboard_keeps_image_and_marks_measurements_na(self) -> None:
         inspection = SimpleNamespace(
@@ -188,10 +186,15 @@ class SingleLeadImageAnalysisTests(unittest.TestCase):
         ).run()
         self.assertFalse(app.exception, [item.message for item in app.exception])
         self.assertTrue(app.image)
-        self.assertTrue(any("layout could not be reliably confirmed" in item.value for item in app.warning))
-        self.assertTrue(any("Automated 12-lead model inference unavailable for this image." in item.value for item in app.info))
+        self.assertTrue(any("complete validated waveform is not available" in item.value for item in app.info))
+        self.assertTrue(
+            any(
+                "Model inference was not run" in item.value
+                for item in (*app.info, *app.caption)
+            )
+        )
         self.assertTrue(app.dataframe)
-        self.assertIn("N/A", str(app.dataframe[0].value))
+        self.assertIn("Not available", str(app.dataframe[0].value))
 
 
 if __name__ == "__main__":

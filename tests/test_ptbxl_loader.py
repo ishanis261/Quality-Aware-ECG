@@ -22,7 +22,7 @@ from src.ecg_loader import (
 )
 from ui.dashboard import (
     _build_research_report_payload,
-    _saved_evaluation_reports,
+    _predict_analysis,
 )
 from ui.report_serialization import _json_safe
 from ui.risk_assessment import EXPECTED_MODELS, build_risk_assessment
@@ -32,6 +32,7 @@ KNOWN_RECORD = "records500/00000/00001_hr"
 KNOWN_RECORD_HEADER = DEFAULT_PTBXL_DATASET_DIR / f"{KNOWN_RECORD}.hea"
 MODEL_ARTIFACTS = (
     Path(__file__).resolve().parents[1] / "saved_models" / "xgboost_model.joblib",
+    Path(__file__).resolve().parents[1] / "saved_models" / "random_forest.joblib",
     Path(__file__).resolve().parents[1]
     / "saved_models"
     / "reliability_guided_xgboost.joblib",
@@ -130,14 +131,19 @@ class PTBXLLoaderTests(unittest.TestCase):
             analysis.sampling_rate,
             reliability_score=analysis.reliability_score,
         )
+        report_predictions = _predict_analysis(analysis)
 
         expected_models = {
-            "xgboost",
-            "reliability_guided_xgboost",
-            "reliability_guided_xgboost_full",
             "cnn",
+            "random_forest",
+            "xgboost",
+            "reliability_guided_xgboost_full",
         }
-        self.assertTrue(expected_models.issubset(predictions))
+        available_report_models = expected_models.intersection(report_predictions)
+        self.assertEqual(available_report_models, expected_models)
+        self.assertIn("reliability_guided_xgboost", predictions)
+        self.assertIn("random_forest", predictions)
+        self.assertEqual(set(report_predictions), expected_models)
         self.assertEqual(analysis.raw_signal.shape, (5000, 12))
         self.assertTrue(0.0 <= analysis.reliability_score <= 1.0)
         lead_scores = dict(
@@ -149,14 +155,14 @@ class PTBXLLoaderTests(unittest.TestCase):
             )
         )
         assessment = build_risk_assessment(
-            predictions,
+            report_predictions,
             analysis.reliability_score,
             lead_scores,
             analysis.lead_names,
         )
         self.assertEqual(set(EXPECTED_MODELS), expected_models)
         self.assertTrue(assessment["model_outputs_complete"])
-        self.assertEqual(len(assessment["model_evidence"]), 20)
+        self.assertEqual(len(assessment["model_evidence"]), 25)
 
         record_metadata = (
             load_ptbxl_metadata()
@@ -165,17 +171,11 @@ class PTBXLLoaderTests(unittest.TestCase):
             .to_dict()
         )
         self.assertTrue(any(pd.isna(value) for value in record_metadata.values()))
-        evaluation_rows, missing_reports = _saved_evaluation_reports(
-            str(Path(__file__).resolve().parents[1] / "reports")
-        )
         report = _json_safe(
             _build_research_report_payload(
                 analysis,
-                predictions,
                 "PTB-XL ECG 00001",
                 record_metadata,
-                evaluation_rows,
-                missing_reports,
             )
         )
         exported_report = json.loads(
@@ -189,15 +189,69 @@ class PTBXLLoaderTests(unittest.TestCase):
                 for value in measurement.values()
             )
         )
+        self.assertNotIn("saved_model_outputs", exported_report)
+        self.assertNotIn("model_features", exported_report)
 
         app = AppTest.from_file(
             str(Path(__file__).resolve().parents[1] / "app.py"),
             default_timeout=120,
         )
         app.session_state["ecg_analysis"] = analysis
-        app.session_state["ecg_predictions"] = predictions
+        app.session_state["ecg_predictions"] = report_predictions
         app.session_state["analysis_record_name"] = "PTB-XL ECG 00001"
         app.session_state["analysis_record_metadata"] = record_metadata
+        app.session_state["dashboard_navigation"] = "Dashboard"
+        app.run()
+        self.assertFalse(app.exception, [item.message for item in app.exception])
+        self.assertNotIn("Model Results", app.sidebar.radio(key="dashboard_navigation").options)
+        metric_labels = {metric.label for metric in app.metric}
+        self.assertTrue(
+            {
+                "Heart Rate",
+                "PR Interval",
+                "QRS Duration",
+                "QT Interval",
+                "QTc Interval",
+                "Signal Quality",
+                "ECG Reliability Score",
+            }.issubset(metric_labels),
+            metric_labels,
+        )
+        visible_text = "\n".join(
+            str(element.value)
+            for element in (
+                *app.title,
+                *app.header,
+                *app.subheader,
+                *app.caption,
+                *app.markdown,
+                *app.dataframe,
+            )
+        ).lower()
+        for hidden_value in (
+            "1d cnn",
+            "random forest",
+            "xgboost",
+            "probability",
+            "classification",
+            "model outputs",
+        ):
+            self.assertNotIn(hidden_value, visible_text)
+        app.sidebar.radio(key="dashboard_navigation").set_value("Clinical Summary")
+        app.run()
+        self.assertFalse(app.exception, [item.message for item in app.exception])
+        self.assertTrue(
+            {
+                "Heart Rate",
+                "PR Interval",
+                "QRS Duration",
+                "QT Interval",
+                "QTc Interval",
+                "Signal Quality",
+                "ECG Reliability Score",
+            }.issubset({metric.label for metric in app.metric})
+        )
+        app.sidebar.radio(key="dashboard_navigation").set_value("Reports")
         app.session_state["dashboard_navigation"] = "Reports"
         app.run()
         self.assertFalse(app.exception, [item.message for item in app.exception])
@@ -212,15 +266,18 @@ class PTBXLLoaderTests(unittest.TestCase):
             {
                 "download_research_report_pdf",
                 "download_research_report_png",
+                "download_research_report_csv",
                 "download_research_report",
             }.issubset(download_keys)
         )
-        for model_name in expected_models:
+        for model_name in available_report_models:
             self.assertEqual(
-                set(predictions[model_name]["probabilities"][0]),
+                set(report_predictions[model_name]["probabilities"][0]),
                 {"NORM", "MI", "STTC", "HYP", "CD"},
             )
-            probabilities = list(predictions[model_name]["probabilities"][0].values())
+            probabilities = list(
+                report_predictions[model_name]["probabilities"][0].values()
+            )
             self.assertTrue(np.isfinite(probabilities).all())
             probability_array = np.asarray(probabilities)
             self.assertTrue(

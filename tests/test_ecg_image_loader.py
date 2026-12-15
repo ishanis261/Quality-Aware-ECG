@@ -878,7 +878,12 @@ class ECGImageDocumentTests(unittest.TestCase):
 
         app.sidebar.radio(key="dashboard_navigation").set_value("Clinical Summary").run()
         self.assertFalse(app.exception, [item.message for item in app.exception])
-        self.assertTrue(any(app.warning))
+        self.assertTrue(
+            any(
+                "complete validated waveform is not available" in item.value.lower()
+                for item in app.info
+            )
+        )
 
     def test_doctor_workflow_npz_analysis_all_pages_and_dev_mode_apptest(self) -> None:
         t = np.arange(5000, dtype=np.float32) / 500.0
@@ -897,17 +902,16 @@ class ECGImageDocumentTests(unittest.TestCase):
         app = AppTest.from_file(str(app_path), default_timeout=180).run()
         self.assertFalse(app.exception, [item.message for item in app.exception])
 
-        # Default doctor sidebar hides Research Tools / Model Evaluation.
+        # Default navigation exposes only clinician-facing workflows.
         nav_options = list(app.sidebar.radio(key="dashboard_navigation").options)
         self.assertEqual(
             nav_options,
             [
                 "Dashboard",
+                "Clinical Summary",
                 "ECG Analysis",
                 "Signal Quality",
-                "Clinical Summary",
                 "Reports",
-                "Lead II image analysis",
             ],
         )
 
@@ -939,27 +943,24 @@ class ECGImageDocumentTests(unittest.TestCase):
         app.sidebar.radio(key="dashboard_navigation").set_value("Clinical Summary").run()
         self.assertFalse(app.exception, [item.message for item in app.exception])
 
-        # Reports renders PDF, PNG, and JSON export buttons.
+        # Reports renders all requested export formats.
         app.sidebar.radio(key="dashboard_navigation").set_value("Reports").run()
         self.assertFalse(app.exception, [item.message for item in app.exception])
         download_keys = {btn.key for btn in app.get("download_button")}
         self.assertTrue(
-            {"download_research_report_pdf", "download_research_report_png", "download_research_report"}.issubset(
-                download_keys
-            ),
+            {
+                "download_research_report_pdf",
+                "download_research_report_csv",
+                "download_research_report_png",
+                "download_research_report",
+            }.issubset(download_keys),
             download_keys,
         )
 
-        # Developer / research mode reveals Research Tools and Model Evaluation.
-        app.sidebar.toggle(key="developer_research_mode").set_value(True).run()
-        self.assertFalse(app.exception, [item.message for item in app.exception])
-        dev_options = list(app.sidebar.radio(key="dashboard_navigation").options)
-        self.assertIn("Research Tools", dev_options)
-        self.assertIn("Model Evaluation", dev_options)
-        app.sidebar.radio(key="dashboard_navigation").set_value("Research Tools").run()
-        self.assertFalse(app.exception, [item.message for item in app.exception])
-        app.sidebar.radio(key="dashboard_navigation").set_value("Model Evaluation").run()
-        self.assertFalse(app.exception, [item.message for item in app.exception])
+        nav_options = list(app.sidebar.radio(key="dashboard_navigation").options)
+        self.assertNotIn("Research Tools", nav_options)
+        self.assertNotIn("Model Evaluation", nav_options)
+        self.assertEqual(len(app.toggle), 0)
 
     def test_faded_discolored_paper_grid_and_1mv_gain_ocr(self) -> None:
         width, height = 1600, 1200

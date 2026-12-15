@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 from io import BytesIO
+import json
+from pathlib import Path
 import unittest
 
 import numpy as np
@@ -72,34 +74,35 @@ class ECGInputValidationTests(unittest.TestCase):
                 MODEL_LEADS,
             )
 
-    def test_available_artifacts_load_without_missing_random_forest(self) -> None:
+    def test_report_models_load_and_random_forest_contract_matches(self) -> None:
         bundle = ECGModelBundle()
 
-        self.assertIsNone(bundle.random_forest)
         self.assertEqual(len(bundle.baseline_feature_names), 183)
         self.assertEqual(len(bundle.reliability_feature_names), 184)
         self.assertEqual(
             bundle.reliability_feature_names[-1],
             "reliability_score",
         )
-        features = pd.DataFrame(
-            [{name: 0.0 for name in bundle.baseline_feature_names}]
+        if bundle.random_forest is None:
+            self.assertIn(
+                "saved_models/random_forest.joblib",
+                bundle.unavailable_models["random_forest"],
+            )
+            return
+
+        self.assertEqual(bundle.random_forest.feature_names, bundle.baseline_feature_names)
+        self.assertEqual(bundle.random_forest.class_names, ["NORM", "MI", "STTC", "HYP", "CD"])
+        self.assertEqual(bundle.random_forest.imputer.n_features_in_, 183)
+        report_path = (
+            Path(__file__).resolve().parents[1]
+            / "reports"
+            / "random_forest_report.json"
         )
-        predictions = bundle.predict_all(
-            features,
-            np.zeros((5000, 12), dtype=np.float32),
-            500.0,
-            reliability_score=0.75,
+        report = json.loads(report_path.read_text(encoding="utf-8"))
+        expected_thresholds = np.asarray(
+            [report["selected_thresholds"][name] for name in ("NORM", "MI", "STTC", "HYP", "CD")]
         )
-        self.assertEqual(
-            set(predictions),
-            {
-                "xgboost",
-                "reliability_guided_xgboost",
-                "reliability_guided_xgboost_full",
-                "cnn",
-            },
-        )
+        np.testing.assert_allclose(bundle.thresholds["random_forest"], expected_thresholds)
 
 
 if __name__ == "__main__":

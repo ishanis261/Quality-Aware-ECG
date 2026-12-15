@@ -9,7 +9,12 @@ import unittest
 from PIL import Image
 import pypdfium2 as pdfium
 
-from ui.report_exports import build_pdf_report, build_png_summary, build_waveform_png
+from ui.report_exports import (
+    build_csv_report,
+    build_pdf_report,
+    build_png_summary,
+    build_waveform_png,
+)
 from ui.report_serialization import serialize_research_report
 import numpy as np
 
@@ -82,7 +87,7 @@ class ReportExportTests(unittest.TestCase):
         self.assertNotIn("Not available ms", first_page_text)
         self.assertNotIn("Not available bpm", first_page_text)
 
-    def test_pdf_includes_waveform_and_image_reconstruction_warnings(self) -> None:
+    def test_pdf_includes_waveform_and_image_reconstruction_warnings_without_model_outputs(self) -> None:
         report = _report()
         report["image_reconstruction"] = {
             "calibration_confirmed": True,
@@ -103,7 +108,9 @@ class ReportExportTests(unittest.TestCase):
             )
         self.assertIn("ECG waveform visualization", full_text)
         self.assertIn("Lead V1 had minor baseline drift.", full_text)
-        self.assertIn("not clinically validated risk levels", full_text)
+        self.assertNotIn("xgboost", full_text.lower())
+        self.assertNotIn("probability", full_text.lower())
+        self.assertNotIn("classification", full_text.lower())
 
     def test_png_summary_is_high_resolution_and_readable(self) -> None:
         png_bytes = build_png_summary(_report())
@@ -121,6 +128,29 @@ class ReportExportTests(unittest.TestCase):
         self.assertIsNone(payload["summary_features"]["qtc_bazett_ms"])
         self.assertNotIn(b"NaN", json_bytes)
         json.dumps(payload, allow_nan=False)
+
+    def test_csv_export_contains_measurements_and_reliability_without_model_outputs(self) -> None:
+        import csv
+        from io import StringIO
+
+        rows = list(csv.DictReader(StringIO(build_csv_report(_report()).decode("utf-8"))))
+
+        pr_row = next(row for row in rows if row["name"] == "PR interval (ms)")
+        self.assertEqual(pr_row["value"], "150")
+        self.assertEqual(
+            {row["name"] for row in rows},
+            {
+                "Heart rate (bpm)",
+                "PR interval (ms)",
+                "QRS duration (ms)",
+                "QT interval (ms)",
+                "QTc interval (ms)",
+                "Overall signal quality",
+                "record_reliability_score",
+            },
+        )
+        self.assertEqual(set(rows[0]), {"record_id", "section", "name", "value"})
+        self.assertNotIn("xgboost", build_csv_report(_report()).decode("utf-8").lower())
 
 
 if __name__ == "__main__":

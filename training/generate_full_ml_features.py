@@ -8,9 +8,12 @@ own output files. No synthetic data are used.
 from __future__ import annotations
 
 import argparse
+from concurrent.futures import ProcessPoolExecutor
 import contextlib
+import csv
 import io
 import json
+import os
 import sys
 from pathlib import Path
 from typing import Any
@@ -94,6 +97,26 @@ def extract_record(row: pd.Series, raw_dataset_dir: Path) -> dict[str, Any]:
     return result
 
 
+def _extract_record_worker(
+    task: tuple[int, dict[str, Any], str],
+) -> tuple[int, dict[str, Any] | None, dict[str, Any]]:
+    position, row_data, raw_dataset_dir = task
+    row = pd.Series(row_data)
+    record_id = Path(str(row["filename_hr"])).name
+    try:
+        result = extract_record(row, Path(raw_dataset_dir))
+        status = {"ecg_id": int(row["ecg_id"]), "record_id": record_id, "status": "processed", "error": ""}
+        return position, result, status
+    except Exception as exc:  # preserve failures for audit and continue
+        status = {
+            "ecg_id": int(row["ecg_id"]),
+            "record_id": record_id,
+            "status": "failed",
+            "error": f"{type(exc).__name__}: {exc}",
+        }
+        return position, None, status
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--raw-dataset-dir", type=Path, required=True)
@@ -101,40 +124,117 @@ def main() -> None:
     parser.add_argument("--status-csv", type=Path, required=True)
     parser.add_argument("--limit", type=int, default=0, help="Real-record smoke limit; 0 processes all eligible records.")
     parser.add_argument("--progress-every", type=int, default=100)
+    parser.add_argument("--workers", type=int, default=1, help="Number of parallel record-extraction workers.")
+    parser.add_argument("--resume", action="store_true", help="Continue an existing feature CSV, skipping completed ECG IDs.")
     args = parser.parse_args()
 
+    if args.workers < 1:
+        parser.error("--workers must be at least 1")
+
     raw = pd.read_csv(args.raw_dataset_dir / "ptbxl_database.csv", dtype={"scp_codes": str})
-    prepared = prepare_multilabel_dataframe(raw, scp_statements_path=args.raw_dataset_dir / "scp_statements.csv", drop_unlabeled=True)
-    if args.limit > 0:
-        prepared = prepared.iloc[:args.limit].copy()
     args.output_csv.parent.mkdir(parents=True, exist_ok=True)
     args.status_csv.parent.mkdir(parents=True, exist_ok=True)
-    if args.output_csv.exists():
-        raise FileExistsError(f"Refusing to overwrite existing feature table: {args.output_csv}")
-    if args.status_csv.exists():
-        raise FileExistsError(f"Refusing to overwrite existing status table: {args.status_csv}")
+    if args.resume:
+        if not args.output_csv.is_file():
+            raise FileNotFoundError(f"Cannot resume without an existing feature table: {args.output_csv}")
+        cached_ids: set[int] = set()
+        with args.output_csv.open("r", encoding="utf-8-sig", newline="") as feature_file:
+            reader = csv.reader(feature_file)
+            header = next(reader, [])
+            if "ecg_id" not in header:
+                raise ValueError(f"Feature table is missing ecg_id: {args.output_csv}")
+            id_column = header.index("ecg_id")
+            for line_number, row in enumerate(reader, start=2):
+                if len(row) <= id_column:
+                    raise ValueError(f"Feature table has an incomplete row at line {line_number}.")
+                record_id = int(row[id_column])
+                if record_id in cached_ids:
+                    raise ValueError(f"Feature table contains duplicate ecg_id {record_id}: {args.output_csv}")
+                cached_ids.add(record_id)
+        raw_ids = set(raw["ecg_id"].astype(int))
+        unknown_ids = cached_ids - raw_ids
+        if unknown_ids:
+            raise ValueError(f"Cached feature table contains ECG IDs outside the PTB-XL data: {sorted(unknown_ids)[:10]}")
+        raw_pending = raw.loc[~raw["ecg_id"].astype(int).isin(cached_ids)].copy()
+        prepared = prepare_multilabel_dataframe(
+            raw_pending,
+            scp_statements_path=args.raw_dataset_dir / "scp_statements.csv",
+            drop_unlabeled=True,
+        )
+        statuses: list[dict[str, Any]] = [
+            {
+                "ecg_id": int(row["ecg_id"]),
+                "record_id": Path(str(row["filename_hr"])).name,
+                "status": "processed",
+                "error": "",
+            }
+            for _, row in raw.loc[raw["ecg_id"].astype(int).isin(cached_ids)].iterrows()
+        ]
+        header_written = True
+    else:
+        if args.output_csv.exists():
+            raise FileExistsError(f"Refusing to overwrite existing feature table: {args.output_csv}")
+        if args.status_csv.exists():
+            raise FileExistsError(f"Refusing to overwrite existing status table: {args.status_csv}")
+        cached_ids = set()
+        prepared = prepare_multilabel_dataframe(
+            raw,
+            scp_statements_path=args.raw_dataset_dir / "scp_statements.csv",
+            drop_unlabeled=True,
+        )
+        statuses = []
+        header_written = False
 
-    statuses: list[dict[str, Any]] = []
+    if args.limit > 0:
+        prepared = prepared.iloc[:args.limit].copy()
+    eligible_count = len(cached_ids) + len(prepared)
     buffer: list[dict[str, Any]] = []
-    header_written = False
-    for position, (_, row) in enumerate(prepared.iterrows(), start=1):
-        record_id = Path(str(row["filename_hr"])).name
-        try:
-            buffer.append(extract_record(row, args.raw_dataset_dir))
-            statuses.append({"ecg_id": int(row["ecg_id"]), "record_id": record_id, "status": "processed", "error": ""})
-        except Exception as exc:  # preserve failures for audit and continue
-            statuses.append({"ecg_id": int(row["ecg_id"]), "record_id": record_id, "status": "failed", "error": f"{type(exc).__name__}: {exc}"})
-        if len(buffer) >= 25 or position == len(prepared):
-            if buffer:
-                pd.DataFrame(buffer).to_csv(args.output_csv, mode="a", header=not header_written, index=False)
-                header_written = True
-                buffer.clear()
-        if position % args.progress_every == 0 or position == len(prepared):
-            print(f"Processed {position}/{len(prepared)}; successes={sum(s['status']=='processed' for s in statuses)}; failures={sum(s['status']=='failed' for s in statuses)}", flush=True)
+    successes = len(cached_ids)
+    failures = 0
+    pending_count = len(prepared)
+    processed_count = 0
+
+    def tasks():
+        for position, (_, row) in enumerate(prepared.iterrows(), start=1):
+            yield position, row.to_dict(), str(args.raw_dataset_dir)
+
+    def consume(results) -> None:
+        nonlocal header_written, successes, failures, processed_count
+        for position, result, status in results:
+            statuses.append(status)
+            processed_count += 1
+            if result is None:
+                failures += 1
+            else:
+                successes += 1
+                buffer.append(result)
+            if len(buffer) >= 100 or processed_count == pending_count:
+                if buffer:
+                    pd.DataFrame(buffer).to_csv(args.output_csv, mode="a", header=not header_written, index=False)
+                    header_written = True
+                    buffer.clear()
+            if processed_count % args.progress_every == 0 or processed_count == pending_count:
+                print(f"Processed {len(cached_ids) + processed_count}/{eligible_count}; successes={successes}; failures={failures}", flush=True)
+
+    if args.workers > 1:
+        for variable in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "NUMEXPR_NUM_THREADS"):
+            os.environ[variable] = "1"
+        with ProcessPoolExecutor(max_workers=args.workers) as executor:
+            consume(executor.map(_extract_record_worker, tasks(), chunksize=args.workers * 2))
+    else:
+        consume(map(_extract_record_worker, tasks()))
+
+    if pending_count == 0:
+        print(f"All {eligible_count} records already have cached features.", flush=True)
+
+    if buffer:
+        pd.DataFrame(buffer).to_csv(args.output_csv, mode="a", header=not header_written, index=False)
+        header_written = True
+        buffer.clear()
 
     pd.DataFrame(statuses).to_csv(args.status_csv, index=False)
     failed = sum(s["status"] == "failed" for s in statuses)
-    print(json.dumps({"eligible_records": len(prepared), "processed_records": len(prepared) - failed, "failed_records": failed, "output_csv": str(args.output_csv), "status_csv": str(args.status_csv)}, indent=2))
+    print(json.dumps({"eligible_records": eligible_count, "processed_records": eligible_count - failed, "failed_records": failed, "output_csv": str(args.output_csv), "status_csv": str(args.status_csv)}, indent=2))
     if failed:
         raise SystemExit(1)
 

@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from io import BytesIO
+import csv
+from io import StringIO
 import math
 import re
 import unicodedata
@@ -66,6 +68,61 @@ def build_waveform_png(
     canvas.print_png(output)
     figure.clear()
     return output.getvalue()
+
+
+def build_csv_report(report: Mapping[str, Any]) -> bytes:
+    """Export measured ECG values and reliability data as a compact CSV."""
+    record = report.get("record", {})
+    record = record if isinstance(record, Mapping) else {}
+    summary = report.get("summary_features", {})
+    summary = summary if isinstance(summary, Mapping) else {}
+    reliability_rows = report.get("record_reliability", [])
+    reliability_score = (
+        reliability_rows[0].get("record_reliability_score")
+        if isinstance(reliability_rows, list)
+        and reliability_rows
+        and isinstance(reliability_rows[0], Mapping)
+        else None
+    )
+    rows = []
+    for label, key in (
+        ("Heart rate (bpm)", "heart_rate_bpm"),
+        ("PR interval (ms)", "pr_interval_ms"),
+        ("QRS duration (ms)", "qrs_duration_ms"),
+        ("QT interval (ms)", "qt_interval_ms"),
+        ("QTc interval (ms)", "qtc_bazett_ms"),
+    ):
+        rows.append(
+            {
+                "record_id": record.get("id", report.get("record_id", "")),
+                "section": "measurement",
+                "name": label,
+                "value": _plain(summary.get(key)),
+            }
+        )
+    rows.append(
+        {
+            "record_id": record.get("id", report.get("record_id", "")),
+            "section": "quality",
+            "name": "Overall signal quality",
+            "value": _quality_label(reliability_score),
+        }
+    )
+    rows.append(
+        {
+            "record_id": record.get("id", report.get("record_id", "")),
+            "section": "reliability",
+            "name": "record_reliability_score",
+            "value": _plain(reliability_score),
+        }
+    )
+
+    buffer = StringIO()
+    fieldnames = ("record_id", "section", "name", "value")
+    writer = csv.DictWriter(buffer, fieldnames=fieldnames)
+    writer.writeheader()
+    writer.writerows(rows)
+    return buffer.getvalue().encode("utf-8")
 
 
 def _plain(value: Any) -> str:
@@ -421,97 +478,26 @@ def build_pdf_report(
     else:
         lead_table_rows.append(["Not available", "Not available", "Not available"])
 
-    assessment = report.get("risk_assessment", {})
-    assessment = assessment if isinstance(assessment, Mapping) else {}
-    category = str(assessment.get("category") or "Inconclusive")
-    patterns = assessment.get("detected_patterns", [])
-    has_patterns = isinstance(patterns, list) and len(patterns) > 0
-    if category == "Inconclusive":
-        clinical_status = "Inconclusive - insufficient signal quality"
-    elif has_patterns:
-        clinical_status = "Abnormality-related research flag detected"
-    elif category == "Moderate":
-        clinical_status = "Inconclusive - model disagreement observed"
-    else:
-        clinical_status = "No abnormality-related research flag detected"
-
-    review_text = (
-        "Recommended - arrange clinician review of the 12-lead ECG."
-        if assessment.get("medical_review_recommended", True)
-        else "Routine clinical correlation as indicated."
-    )
-
     story.extend(
         [
             PageBreak(),
-            _paragraph("Signal quality and lead reliability", styles["ResearchTitle"]),
+            _paragraph("Signal quality", styles["ResearchTitle"]),
             _table(
                 lead_table_rows,
                 widths=[2.0 * inch, 2.2 * inch, 2.6 * inch],
             ),
-            Spacer(1, 8),
-            _paragraph("Concise research findings", styles["Section"]),
-            _paragraph(
-                f"Research status: {clinical_status}. Workflow category: {_plain(category)}.",
-                styles["ReportBody"],
-            ),
-            _paragraph(
-                "Classification basis: research-only, not clinically validated risk levels.",
-                styles["ReportMuted"],
-            ),
-            _paragraph(assessment.get("decision_reason", "Not available"), styles["ReportBody"]),
-            _paragraph("Clinician review recommendation", styles["Section"]),
-            _paragraph(review_text, styles["ReportBody"]),
-            _paragraph(
-                f"Guidance: {_plain(assessment.get('follow_up_guidance'))}",
-                styles["ReportBody"],
-            ),
         ]
     )
-    if has_patterns:
-        story.append(_paragraph("Relevant research abnormality categories", styles["Section"]))
-        for pattern in patterns:
-            if isinstance(pattern, Mapping):
-                story.append(
-                    _paragraph(
-                        f"- {pattern.get('title', 'Pattern')} "
-                        f"({pattern.get('supporting_model_count', 0)} of {pattern.get('valid_model_count', 0)} models): "
-                        f"{pattern.get('may_indicate', '')}",
-                        styles["ReportBody"],
-                    )
-                )
 
     story.extend(
         [
             PageBreak(),
-            _paragraph("Saved model agreement and limitations", styles["ResearchTitle"]),
-            _paragraph("Model evidence summary", styles["Section"]),
-            _table(
-                _frame_table(
-                    assessment.get("model_evidence"),
-                    ("model", "class_code", "score", "saved_threshold", "status"),
-                )
-            ),
-            _paragraph("Emergency warning", styles["Section"]),
+            _paragraph("Analysis notes", styles["ResearchTitle"]),
+            _paragraph("Signal reliability", styles["Section"]),
             _paragraph(
-                "Severe symptoms such as chest pain, severe breathlessness, or fainting "
-                "require immediate emergency medical attention. Do not wait for or rely "
-                "on an automated ECG output.",
+                "The record-level reliability score describes signal and feature quality; "
+                "it is not a measure of diagnostic confidence.",
                 styles["ReportBody"],
-            ),
-            _paragraph("Limitations and research disclaimer", styles["Section"]),
-            _paragraph(
-                report.get(
-                    "interpretation_note",
-                    "This system has not been clinically validated. Automated outputs "
-                    "are not diagnoses, disease risk probabilities, or treatment prescriptions.",
-                ),
-                styles["ReportMuted"],
-            ),
-            _paragraph(
-                "All measurements and model scores are copied from actual session outputs. "
-                "Unavailable values are reported as Not available.",
-                styles["ReportMuted"],
             ),
         ]
     )
@@ -617,60 +603,8 @@ def build_png_summary(report: Mapping[str, Any]) -> bytes:
         section_font, body_font, teal, white,
     ) + 24
 
-    model_lines = []
-    outputs = report.get("saved_model_outputs", {})
-    if isinstance(outputs, Mapping):
-        for model_name, output in outputs.items():
-            if not isinstance(output, Mapping):
-                continue
-            scores = output.get("probabilities", [])
-            thresholds = output.get("thresholds", {})
-            decisions = output.get("predictions", [])
-            score_row = scores[0] if isinstance(scores, list) and scores and isinstance(scores[0], Mapping) else {}
-            threshold_row = thresholds if isinstance(thresholds, Mapping) else {}
-            decision_row = decisions[0] if isinstance(decisions, list) and decisions and isinstance(decisions[0], Mapping) else {}
-            class_results = [
-                f"{class_name} {_plain(score_row.get(class_name))}/"
-                f"{_plain(threshold_row.get(class_name))} "
-                f"{'+' if decision_row.get(class_name) is True else '-'}"
-                for class_name in output.get("class_names", [])
-            ]
-            detail = "; ".join(class_results) if class_results else "Scores not available"
-            model_lines.append(f"{model_name.replace('_', ' ').title()}: {detail}")
-    if not model_lines:
-        model_lines = ["Model outputs: Not available"]
-    y += _draw_summary_section(
-        draw, margin, content_width, y, "Available saved model results", model_lines,
-        section_font, small_font, teal, white,
-    ) + 24
-    assessment = report.get("risk_assessment", {})
-    assessment = assessment if isinstance(assessment, Mapping) else {}
-    patterns = assessment.get("detected_patterns", [])
-    pattern_names = [
-        str(pattern.get("title", "Possible pattern"))
-        for pattern in patterns
-        if isinstance(pattern, Mapping)
-    ] if isinstance(patterns, list) else []
-    normal_guidance = assessment.get("normal_class_guidance")
-    if isinstance(normal_guidance, Mapping):
-        pattern_names.append(
-            str(normal_guidance.get("title", "NORM model output context"))
-        )
-    risk_lines = [
-        f"Research workflow category: {_plain(assessment.get('category'))} (not clinically validated)",
-        "Possible patterns: " + (", ".join(pattern_names) if pattern_names else "None reported"),
-        f"Follow-up: {_plain(assessment.get('follow_up_guidance'))}",
-    ]
-    risk_height = _draw_summary_section(
-        draw, margin, content_width, y, "Research assessment and follow-up", risk_lines,
-        section_font, body_font, teal, white,
-    )
-    y += risk_height + 24
     disclaimer = (
-        "Research use only. Not a diagnosis or medical advice. Model scores are "
-        "uncalibrated research outputs; reliability is a heuristic engineering "
-        "measure. Severe chest pain, severe breathlessness, or fainting requires "
-        "immediate emergency medical attention."
+        "Research prototype; not clinically validated."
     )
     footer_y = max(y, height - 300)
     draw.line((margin, footer_y, width - margin, footer_y), fill="#F0DBE2", width=3)

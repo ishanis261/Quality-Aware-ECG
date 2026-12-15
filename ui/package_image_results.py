@@ -10,6 +10,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 import plotly.graph_objects as go
+from plotly.subplots import make_subplots
 import streamlit as st
 
 from ui.ecg_image_loader import ECGImagePageProcessing
@@ -91,6 +92,47 @@ def _load_package_artifacts() -> dict[str, Any]:
     }
 
 
+def _render_package_waveforms(artifacts: dict[str, Any], key_prefix: str) -> None:
+    signals: dict[str, pd.DataFrame] = artifacts["signals"]
+    figure = make_subplots(
+        rows=6,
+        cols=2,
+        shared_xaxes=True,
+        subplot_titles=PACKAGE_LEADS,
+        vertical_spacing=0.035,
+    )
+    for index, lead in enumerate(PACKAGE_LEADS):
+        frame = signals[lead]
+        figure.add_trace(
+            go.Scatter(
+                x=frame["time_s"],
+                y=frame["voltage_mV"],
+                mode="lines",
+                name=lead,
+                line={"color": "#B8325A", "width": 1.1},
+                showlegend=False,
+            ),
+            row=index // 2 + 1,
+            col=index % 2 + 1,
+        )
+    figure.update_layout(
+        height=900,
+        margin={"l": 35, "r": 20, "t": 40, "b": 35},
+        paper_bgcolor="#FFFBFC",
+        plot_bgcolor="#FFFBFC",
+        font={"color": "#29232A"},
+    )
+    figure.update_xaxes(title_text="Time (s)", gridcolor="#F0DBE2")
+    figure.update_yaxes(title_text="mV", gridcolor="#F0DBE2")
+    st.plotly_chart(
+        figure,
+        width="stretch",
+        theme="streamlit",
+        key=f"{key_prefix}_image_waveforms",
+        alt="Twelve image-derived ECG lead waveforms",
+    )
+
+
 def _field_confidence_caption(field: PrintedOCRField) -> str:
     if field.status == "extracted_unconfirmed":
         conf_txt = f"OCR conf. {field.confidence:.0%}" if field.confidence is not None else "OCR read"
@@ -128,19 +170,9 @@ def render_printed_ecg_report_sections(
     *,
     key_prefix: str = "printed",
 ) -> None:
-    """Render OCR-extracted printed metadata, measurements, and machine interpretation."""
+    """Render the reported measurements without exposing OCR diagnostics."""
     with st.container(border=True, key=f"{key_prefix}_ocr_printed_section"):
-        st.subheader("Printed measurements & interpretation (OCR-extracted)", anchor=False)
-        with st.container(horizontal=True):
-            st.badge("Printed on ECG report (OCR-extracted)", icon=":material/document_scanner:", color="blue")
-            st.badge("Unconfirmed machine printout · NOT model output", icon=":material/info:", color="gray")
-        st.caption(
-            f"Source: {printed_report.source_label} using {printed_report.ocr_engine_name}. "
-            "Printed machine values and statements reflect text read from the uploaded page only—they "
-            "are NOT calculated from our waveform extraction, NOT outputs of the four trained 12-lead "
-            "models, and NOT independently confirmed clinical diagnoses."
-        )
-
+        st.subheader("Printed measurements", anchor=False)
         meas_fields = (
             printed_report.printed_hr,
             printed_report.printed_pr,
@@ -152,66 +184,24 @@ def render_printed_ecg_report_sections(
         with st.grid(3, min_column_width=210, gap="small"):
             for field in meas_fields:
                 with st.container(border=True):
-                    st.metric(field.label, field.value)
-                    st.caption(_field_confidence_caption(field))
+                    st.metric(
+                        field.label,
+                        field.value
+                        if field.status == "extracted_unconfirmed"
+                        else "Not available",
+                    )
+                    st.caption(
+                        "OCR extracted · unverified"
+                        if field.status == "extracted_unconfirmed"
+                        else "Not available"
+                    )
 
         interp = printed_report.printed_interpretation
-        st.markdown("**Printed automated ECG interpretation (verbatim machine printout OCR)**")
+        st.markdown("**Printed interpretation**")
         if interp.status == "extracted_unconfirmed":
-            conf_note = (
-                f"OCR confidence {interp.confidence:.0%}"
-                if interp.confidence is not None
-                else "OCR read"
-            )
-            st.info(
-                f"{interp.value}\n\n"
-                f"Source: Printed report text ({conf_note}"
-                + (f", region: {interp.source_region}" if interp.source_region else "")
-                + "). Treat strictly as unverified machine text—NOT a prediction from our models and "
-                "NOT an independently confirmed diagnosis.",
-                title="Printed machine interpretation (unconfirmed printout)",
-            )
+            st.caption(f"{interp.value} · printed text, unverified")
         else:
-            st.warning(
-                f"Unavailable — {interp.reason or 'No automated ECG interpretation text was confidently recognized.'}"
-                + (
-                    f"\n\nLow-confidence OCR candidate retained for audit ({interp.confidence:.0%}): "
-                    f"`{interp.source_text}`"
-                    if interp.source_text and interp.confidence is not None
-                    else ""
-                ),
-                title="Printed automated interpretation: Unavailable",
-            )
-
-        st.markdown("**Patient / report metadata & exact OCR source audit**")
-        audit_fields = list(printed_report.patient_metadata) + list(meas_fields) + [interp]
-        st.dataframe(
-            _ocr_fields_table(audit_fields),
-            hide_index=True,
-            width="stretch",
-            alt="OCR-extracted printed ECG metadata, measurements, and interpretation with source text and confidence",
-        )
-
-        with st.expander("View raw printed header/footer OCR text with confidence"):
-            if printed_report.raw_header_lines:
-                raw_df = pd.DataFrame(
-                    [
-                        {
-                            "Verbatim OCR text": text,
-                            "Confidence": f"{conf:.0%}",
-                            "Source region": region,
-                        }
-                        for text, conf, region in printed_report.raw_header_lines
-                    ]
-                )
-                st.dataframe(
-                    raw_df,
-                    hide_index=True,
-                    width="stretch",
-                    alt="Raw OCR text lines recognized from printed report header and footer",
-                )
-            else:
-                st.caption("No printed header or footer text was recognized by OCR.")
+            st.caption("Not available")
 
 
 def _lead_feature_row(features: pd.DataFrame, lead: str) -> dict[str, Any]:
@@ -604,7 +594,7 @@ def _render_full_package_extraction_report(
     with st.container(border=True, key=f"{key_prefix}_section6_unavailable"):
         st.markdown("### 6. Unavailable measurements and reasons")
         st.caption(
-            "Intervals and automated model outputs that could not be validly measured or run remain "
+            "Intervals that could not be validly measured remain "
             "marked Unavailable with their exact limitation reason—never padded or fabricated."
         )
         sample_reason = (
@@ -648,17 +638,12 @@ def _render_full_package_extraction_report(
                 "Waveform value": "Unavailable",
                 "Reason unavailable": f"{short_reason} (`P_wave_status`, `QRS_status`, `T_wave_status` = unavailable across all 12 leads).",
             },
-            {
-                "Measurement / output": "Trained 12-lead models (XGBoost & 1D CNN)",
-                "Waveform value": "Unavailable (Disabled)",
-                "Reason unavailable": "Saved models require validated 5,000 samples (10 s @ 500 Hz) across all 12 leads with verified physical calibration; short strips are never repeated or padded.",
-            },
         ]
         st.dataframe(
             pd.DataFrame(unavail_rows),
             hide_index=True,
             width="stretch",
-            alt="Unavailable waveform intervals and model outputs with documented extraction limitations",
+            alt="Unavailable waveform intervals with documented extraction limitations",
         )
 
     # =====================================================================
@@ -681,23 +666,16 @@ def _render_full_package_extraction_report(
 
 
 def _render_package_clinical_summary(
-    artifacts: dict[str, Any],
     *,
     source_name: str,
     printed_report: PrintedECGReport | None,
     analysis_time: str | None,
     key_prefix: str,
+    clinical_summary: dict[str, Any] | None,
+    signal_quality_label: str | None,
+    reliability_score: float | None,
+    image_validation_passed: bool,
 ) -> None:
-    features: pd.DataFrame = artifacts["features"]
-    metadata: dict[str, Any] = artifacts["metadata"]
-    signals: dict[str, pd.DataFrame] = artifacts["signals"]
-    durations = pd.to_numeric(features.get("segment_duration_s"), errors="coerce").dropna()
-    duration_label = (
-        f"{durations.min():.2f}–{durations.max():.2f} s"
-        if not durations.empty
-        else "Unavailable"
-    )
-
     if analysis_time:
         try:
             time_label = datetime.fromisoformat(analysis_time).astimezone().strftime(
@@ -712,27 +690,51 @@ def _render_package_clinical_summary(
         st.header("Clinical Review Summary", icon=":material/health_and_safety:")
         st.subheader(source_name or "Uploaded ECG image", anchor=False)
         st.caption(f"Printed ECG image · Analysis date: {time_label}")
-        summary_cols = st.columns(3)
-        summary_cols[0].metric(
-            "Image-extraction reliability",
-            "Limited · calibration unverified",
-            border=True,
+        clinical_summary = clinical_summary or {}
+        measurement_specs = (
+            ("Heart Rate", "heart_rate_bpm", "bpm"),
+            ("PR Interval", "pr_interval_ms", "ms"),
+            ("QRS Duration", "qrs_duration_ms", "ms"),
+            ("QT Interval", "qt_interval_ms", "ms"),
+            ("QTc Interval", "qtc_bazett_ms", "ms"),
         )
-        summary_cols[1].metric(
-            "Lead strips extracted",
-            f"{len(signals)} / 12",
-            border=True,
+        available_measurements = [
+            (label, f"{value:.1f} {unit}")
+            for label, key, unit in measurement_specs
+            if (value := clinical_summary.get(key)) is not None
+            and np.isfinite(value)
+        ]
+        score_valid = (
+            image_validation_passed
+            and reliability_score is not None
+            and np.isfinite(reliability_score)
+            and 0.0 <= reliability_score <= 1.0
         )
-        summary_cols[2].metric(
-            "Extracted strip duration",
-            duration_label,
-            border=True,
-        )
-        st.caption(
-            "This is a qualitative extraction-status indicator, not a numerical confidence "
-            "score or diagnostic probability. The source image's physical calibration is "
-            "unverified, and the short strips do not meet the trained models' input contract."
-        )
+        if available_measurements or signal_quality_label or score_valid:
+            with st.grid(3, min_column_width=190, gap="small"):
+                for label, display in available_measurements:
+                    with st.container(border=True):
+                        st.metric(label, display)
+                if signal_quality_label:
+                    st.metric("Signal Quality", signal_quality_label, border=True)
+                if score_valid:
+                    st.metric("ECG Reliability Score", f"{reliability_score:.0%}", border=True)
+        if score_valid:
+            st.progress(reliability_score, text=f"Overall ECG reliability · {reliability_score:.0%}")
+            st.caption(
+                "This is the existing whole-record signal and feature reliability score, "
+                "not disease probability or model confidence."
+            )
+            st.caption(
+                "Existing composite: 30% mean lead reliability + 70% feature reliability; "
+                "the feature component weights per-lead features 40%, HRV 20%, and "
+                "intervals 40%."
+            )
+        elif not image_validation_passed:
+            st.caption(
+                "Reliability scoring is unavailable because image waveform and "
+                "calibration validation did not pass."
+            )
         if printed_report is not None:
             metadata_fields = [
                 field
@@ -751,11 +753,7 @@ def _render_package_clinical_summary(
                         st.caption(f"{field.label}: {field.value}{confidence}")
             else:
                 st.caption("Patient/report metadata: unavailable from printed OCR.")
-        st.warning(
-            "V2 requires manual review because its overlay contains visible discontinuities "
-            "and stray centerline marks. Do not treat its trace or derived measurements as verified.",
-            title="V2 manual review required",
-        )
+        st.caption("Review the V2 trace visually before interpreting its measurements.")
 
         if printed_report is not None:
             st.subheader("Printed report measurements · OCR-extracted", anchor=False)
@@ -793,8 +791,7 @@ def _render_package_clinical_summary(
                 )
                 st.info(
                     f"{interpretation.value}{confidence}\n\n"
-                    "This is the source machine's printed text—not a prediction from our "
-                    "models or an independently confirmed diagnosis."
+                    "This is unverified text read from the printed report."
                 )
             else:
                 st.caption(
@@ -804,36 +801,6 @@ def _render_package_clinical_summary(
                         or "No interpretation text was confidently recognized."
                     )
                 )
-
-        hr_values = pd.to_numeric(features.get("HR_from_RR_bpm"), errors="coerce").dropna()
-        rr_values = pd.to_numeric(features.get("RR_mean_ms"), errors="coerce").dropna()
-        st.subheader(
-            "Waveform-derived estimates · calculated independently",
-            anchor=False,
-        )
-        measure_cols = st.columns(3)
-        measure_cols[0].metric(
-            "Median HR estimate",
-            f"~{hr_values.median():.1f} bpm" if not hr_values.empty else "Unavailable",
-            border=True,
-        )
-        measure_cols[1].metric(
-            "Median RR estimate",
-            f"~{rr_values.median():.0f} ms" if not rr_values.empty else "Unavailable",
-            border=True,
-        )
-        measure_cols[2].metric("Waveform intervals", "Unavailable", border=True)
-        st.caption(
-            "HR/RR are low-reliability estimates from short strips and assumed image scale; "
-            "they are not confirmed measurements. PQRST delineation and calibration are "
-            "insufficient for PR, QRS, QT, QTc, or ST waveform intervals."
-        )
-        st.info(
-            "Four-model inference is disabled for these short image strips. They are not "
-            "repeated, padded, or sent to the trained models.",
-            title="Model input validation not met",
-        )
-
 
 def _render_package_technical_audit(
     artifacts: dict[str, Any],
@@ -926,8 +893,11 @@ def render_package_image_results(
     source_name: str = "",
     key_prefix: str = "pkg",
     analysis_time: str | None = None,
+    clinical_summary: dict[str, Any] | None = None,
+    signal_quality_label: str | None = None,
+    reliability_score: float | None = None,
 ) -> bool:
-    """Render the matching sample report in clinical, detailed, and audit layers."""
+    """Render the matching sample's clinical summary and extracted waveforms."""
     if not matching_package_output(source_sha256):
         return False
 
@@ -946,32 +916,27 @@ def render_package_image_results(
         return False
 
     _render_package_clinical_summary(
-        artifacts,
         source_name=source_name,
         printed_report=printed_report,
         analysis_time=analysis_time,
         key_prefix=key_prefix,
+        clinical_summary=clinical_summary,
+        signal_quality_label=signal_quality_label,
+        reliability_score=reliability_score,
+        image_validation_passed=(
+            processing is not None
+            and processing.reconstruction.signal is not None
+            and processing.inspection.calibration_confirmed
+        ),
     )
-    with st.expander("Detailed ECG Analysis", expanded=False):
-        st.caption(
-            "The full seven-section report below includes all twelve lead waveforms and R-peak "
-            "markers, lead-wise HR/RR estimates, measurement limitations, overlays, and the "
-            "research disclaimer."
-        )
-        _render_full_package_extraction_report(
-            source_sha256,
-            original_image,
-            processing=processing,
-            printed_report=printed_report,
-            source_name=source_name,
-            key_prefix=f"{key_prefix}_detail",
-        )
-
-    with st.expander("Technical Extraction Audit", expanded=False):
-        _render_package_technical_audit(
-            artifacts,
-            source_sha256=source_sha256,
-            processing=processing,
-            printed_report=printed_report,
-        )
+    with st.expander("12-lead extracted waveforms", expanded=False):
+        if original_image is not None:
+            st.image(
+                original_image,
+                caption="Uploaded ECG source",
+                alt="Uploaded ECG image",
+                width="stretch",
+            )
+        _render_package_waveforms(artifacts, key_prefix)
+        st.caption("Image-derived waveforms are estimates; physical calibration is not verified.")
     return True

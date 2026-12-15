@@ -25,6 +25,7 @@ class ModelReadinessTests(unittest.TestCase):
 
     def test_readiness_comes_from_initialized_bundle_members_and_is_cached(self) -> None:
         bundle = SimpleNamespace(
+            random_forest=object(),
             xgboost=object(),
             reliability_xgboost=object(),
             reliability_xgboost_full=object(),
@@ -42,18 +43,19 @@ class ModelReadinessTests(unittest.TestCase):
 
     def test_missing_bundle_member_is_not_reported_ready(self) -> None:
         bundle = SimpleNamespace(
+            random_forest=None,
             xgboost=object(),
             reliability_xgboost=object(),
             reliability_xgboost_full=object(),
-            cnn=None,
+            cnn=object(),
         )
         with patch("ui.dashboard.ECGModelBundle", return_value=bundle):
             statuses, error_type = _model_readiness_status()
 
         self.assertTrue(statuses["xgboost"])
-        self.assertTrue(statuses["reliability_guided_xgboost"])
         self.assertTrue(statuses["reliability_guided_xgboost_full"])
-        self.assertFalse(statuses["cnn"])
+        self.assertTrue(statuses["cnn"])
+        self.assertFalse(statuses["random_forest"])
         self.assertIsNone(error_type)
 
     def test_initialization_failure_is_cached_and_reported_without_details(self) -> None:
@@ -96,6 +98,20 @@ class ModelReadinessTests(unittest.TestCase):
             reliability_score=analysis.reliability_score,
         )
         self.assertEqual(result, {"xgboost": {"ready": True}})
+
+        bundle.predict_all.return_value = {
+            "cnn": {"ready": True},
+            "random_forest": {"ready": True},
+            "xgboost": {"ready": True},
+            "reliability_guided_xgboost": {"ready": True},
+            "reliability_guided_xgboost_full": {"ready": True},
+        }
+        with patch("ui.dashboard._model_bundle", return_value=bundle):
+            report_results = _predict_analysis(analysis)
+        self.assertEqual(
+            set(report_results),
+            {"cnn", "random_forest", "xgboost", "reliability_guided_xgboost_full"},
+        )
 
         bundle.predict_all.side_effect = ValueError("private model detail")
         with (

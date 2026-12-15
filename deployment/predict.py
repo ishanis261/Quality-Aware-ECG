@@ -18,6 +18,7 @@ import pandas as pd
 import torch
 
 from models.cnn_model import load_cnn_checkpoint
+from models.random_forest import RandomForestECGModel
 from models.xgboost_model import XGBoostECGModel
 from src.preprocessing import FILTER_ORDER, HIGHCUT_HZ, LOWCUT_HZ, preprocess_ecg_signal
 
@@ -46,11 +47,18 @@ class ECGModelBundle:
             raise ValueError("Configured class order does not match the trained class order.")
 
         model_cfg = self.config["models"]
-        # Keep the active bundle aligned with the four models used by the
-        # dashboard and handover contract. Older local RF artifacts may exist
-        # in ignored workspace files, so their presence must not change the
-        # prediction set across machines.
-        self.random_forest = None
+        random_forest_path = self._config_path(model_cfg["random_forest"]["artifact"])
+        self.unavailable_models: dict[str, str] = {}
+        self.random_forest = (
+            RandomForestECGModel.load(random_forest_path)
+            if random_forest_path.is_file()
+            else None
+        )
+        if self.random_forest is None:
+            relative_path = random_forest_path.relative_to(self.project_root)
+            self.unavailable_models["random_forest"] = (
+                f"Trained model artifact not found: {relative_path.as_posix()}."
+            )
         self.xgboost = XGBoostECGModel.load(self._config_path(model_cfg["xgboost"]["artifact"]))
         self.reliability_xgboost = XGBoostECGModel.load(
             self._config_path(model_cfg["reliability_guided_xgboost"]["artifact"])
@@ -63,7 +71,11 @@ class ECGModelBundle:
         )
 
         self.thresholds = {
-            "random_forest": None,
+            "random_forest": (
+                self._read_thresholds(model_cfg["random_forest"]["report"])
+                if self.random_forest is not None
+                else None
+            ),
             "xgboost": self._read_thresholds(model_cfg["xgboost"]["report"]),
             "reliability_guided_xgboost": np.asarray(
                 model_cfg["reliability_guided_xgboost"]["thresholds"], dtype=float
@@ -87,11 +99,18 @@ class ECGModelBundle:
         return (self.deployment_dir / relative_path).resolve()
 
     def _validate_artifact_contracts(self) -> None:
+        rf_names = (
+            list(self.random_forest.feature_names or [])
+            if self.random_forest is not None
+            else []
+        )
         xgb_names = list(self.xgboost.feature_names or [])
         rel_names = list(self.reliability_xgboost.feature_names or [])
         full_rel_names = list(self.reliability_xgboost_full.feature_names or [])
         if not xgb_names:
             raise ValueError("XGBoost artifact does not contain trained feature names.")
+        if self.random_forest is not None and (not rf_names or rf_names != xgb_names):
+            raise ValueError("RF and XGBoost feature orders do not match.")
         if rel_names != xgb_names + ["reliability_score"]:
             raise ValueError("Reliability-guided feature order is not baseline order + reliability_score.")
         if full_rel_names != xgb_names + ["reliability_score"]:
@@ -99,9 +118,13 @@ class ECGModelBundle:
                 "Full reliability-guided feature order is not baseline order + reliability_score."
             )
         feature_orders = [xgb_names, rel_names, full_rel_names]
+        if rf_names:
+            feature_orders.append(rf_names)
         for names in feature_orders:
             if len(set(names)) != len(names):
                 raise ValueError("A trained artifact contains duplicate feature names.")
+        if self.random_forest is not None and list(self.random_forest.class_names or []) != list(CLASS_NAMES):
+            raise ValueError("Random Forest class order mismatch.")
         if list(self.xgboost.class_names or []) != list(CLASS_NAMES):
             raise ValueError("XGBoost class order mismatch.")
         if list(self.reliability_xgboost.class_names or []) != list(CLASS_NAMES):
@@ -164,6 +187,13 @@ class ECGModelBundle:
                 "xgboost", self.xgboost.predict_proba(x_baseline), self.thresholds["xgboost"]
             ),
         }
+        if self.random_forest is not None:
+            result["random_forest"] = self._tabular_result(
+                "random_forest",
+                self.random_forest.predict_proba(x_baseline),
+                self.thresholds["random_forest"],
+            )
+
         if reliability_score is None and "reliability_score" in frame.columns:
             rel = frame["reliability_score"].to_numpy(dtype=np.float32)
         elif reliability_score is not None:

@@ -136,7 +136,7 @@ class ECGImageReportTests(unittest.TestCase):
         self.assertEqual(report.printed_interpretation.status, "extracted_unconfirmed")
         self.assertIn("sinustachycardia", report.printed_interpretation.value.lower().replace(" ", ""))
 
-    def test_fixed_roi_package_is_restricted_to_matching_sha256_and_renders_7_sections(self) -> None:
+    def test_fixed_roi_package_is_restricted_to_matching_sha256_and_renders_clinical_view(self) -> None:
         pkg_json = Path(__file__).resolve().parents[1] / "ecg_output" / "ecg_features.json"
         if not pkg_json.is_file():
             self.skipTest("ecg_output/ecg_features.json is not present.")
@@ -193,31 +193,20 @@ class ECGImageReportTests(unittest.TestCase):
         md_text = "\n".join(item.value for item in app_match.markdown)
         self.assertIn("RENDERED:True", md_text)
         metric_labels = [metric.label for metric in app_match.metric]
-        self.assertIn("Image-extraction reliability", metric_labels)
+        self.assertNotIn("Heart Rate", metric_labels)
+        self.assertNotIn("ECG Reliability Score", metric_labels)
         self.assertIn("Printed heart rate", metric_labels)
-        self.assertIn("Median HR estimate", metric_labels)
-        metric_values = [metric.value for metric in app_match.metric]
-        self.assertIn("Limited · calibration unverified", metric_values)
-        for heading in (
-            "1. ECG report information",
-            "2. Printed measurements and interpretation",
-            "3. Twelve-lead waveform visualization",
-            "4. Image-derived measurements",
-            "5. Lead-wise extraction quality",
-            "6. Unavailable measurements and reasons",
-            "7. Research-only disclaimer & important limitations",
-        ):
-            self.assertIn(heading, md_text)
+        self.assertIn("Clinical Review Summary", [item.value for item in app_match.header])
+        self.assertNotIn("Model results", [item.value for item in app_match.subheader])
         expander_labels = [item.label for item in app_match.expander]
-        self.assertIn("Detailed ECG Analysis", expander_labels)
-        self.assertIn("Technical Extraction Audit", expander_labels)
+        self.assertIn("12-lead extracted waveforms", expander_labels)
+        self.assertNotIn("Technical Extraction Audit", expander_labels)
 
         warning_text = "\n".join(item.value for item in app_match.warning)
-        self.assertIn("V2 needs extra manual review", warning_text)
-        self.assertIn("low_unverified_image_calibration", warning_text)
+        self.assertEqual(warning_text, "")
         info_text = "\n".join(item.value for item in app_match.info)
         self.assertIn("Sinus tachycardia", info_text)
-        self.assertEqual(len(app_match.get("plotly_chart")), 12)
+        self.assertEqual(len(app_match.get("plotly_chart")), 1)
 
 
 if __name__ == "__main__":
