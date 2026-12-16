@@ -232,6 +232,9 @@ def analyze_ecg_signal(
         lead_name="II",
         p_peak_matches=p_peak_matches,
     )
+    intervals = interval_extraction.add_research_measurements(
+        intervals, lead_ii, sampling_rate, waveform_table
+    )
 
     valid_rr = _valid_rr_intervals(intervals, r_peaks, sampling_rate)
     hrv_features = feature_extraction.calculate_time_domain_hrv(valid_rr)

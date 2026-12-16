@@ -393,6 +393,9 @@ def process_record(
         lead_name=interval_leads[interval_lead_ii],
         p_peak_matches=p_peak_matches,
     )
+    per_beat = interval_extraction.add_research_measurements(
+        per_beat, interval_lead, interval_fs, delineation
+    )
     interval_summary = interval_extraction.summarize_intervals(per_beat)
     _save_csv(per_beat, paths["intervals"])
     _save_csv(interval_summary, paths["interval_summary"])

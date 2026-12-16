@@ -60,6 +60,13 @@ from ui.ecg_printed_report import (
     extract_printed_ecg_report,
     printed_report_as_dict,
 )
+from ui.hybrid_measurements import (
+    build_hybrid_measurements,
+    hybrid_measurement_rows,
+    hybrid_measurements_have_values,
+    printed_values_from_report,
+    waveform_entry,
+)
 from ui.package_image_results import (
     matching_package_output,
     render_package_image_results,
@@ -498,11 +505,14 @@ def _validated_reliability_score(
 ) -> float | None:
     if analysis is None:
         return None
-    if image_processing is not None and (
-        image_processing.reconstruction.signal is None
-        or not image_processing.inspection.calibration_confirmed
-    ):
-        return None
+    if image_processing is not None:
+        reconstruction = getattr(image_processing, "reconstruction", None)
+        inspection = getattr(image_processing, "inspection", None)
+        if (
+            getattr(reconstruction, "signal", None) is None
+            or not getattr(inspection, "calibration_confirmed", False)
+        ):
+            return None
     try:
         score = float(analysis.reliability_score)
     except (TypeError, ValueError, OverflowError):
@@ -515,9 +525,11 @@ def _image_reliability_unavailable_reason(
     image_processing: ECGImagePageProcessing,
 ) -> str:
     reasons = []
-    if not image_processing.inspection.calibration_confirmed:
+    inspection = getattr(image_processing, "inspection", None)
+    if not getattr(inspection, "calibration_confirmed", False):
         reasons.append("image calibration was not confirmed")
-    if image_processing.reconstruction.signal is None:
+    reconstruction = getattr(image_processing, "reconstruction", None)
+    if getattr(reconstruction, "signal", None) is None:
         reasons.append("complete waveform validation did not pass")
     if analysis is None:
         reasons.append("validated waveform analysis is unavailable")
@@ -947,6 +959,121 @@ def _summary_features(analysis: ECGAnalysis) -> dict[str, Any]:
         if "r_peak_sample" in intervals.columns
         else 0,
     }
+
+
+def _waveform_measurements_from_analysis(
+    analysis: ECGAnalysis | None,
+    summary_features: dict[str, Any] | None = None,
+) -> dict[str, dict[str, Any]]:
+    if analysis is None:
+        return {}
+    summary = (
+        summary_features
+        if summary_features is not None
+        else _summary_features(analysis)
+    )
+    intervals = analysis.intervals
+
+    def valid_count(value_column: str, status_column: str) -> int:
+        if not {value_column, status_column}.issubset(intervals.columns):
+            return 0
+        return int(len(_valid_interval_values(intervals, value_column, status_column)))
+
+    paired_qtc_beats = 0
+    if {"qt_interval_ms", "qt_status", "rr_interval_ms", "rr_status"}.issubset(
+        intervals.columns
+    ):
+        for _, row in intervals.iterrows():
+            try:
+                qt_ms = float(row["qt_interval_ms"])
+                rr_ms = float(row["rr_interval_ms"])
+            except (TypeError, ValueError):
+                continue
+            if (
+                str(row["qt_status"]).lower() in {"valid", "available"}
+                and str(row["rr_status"]).lower() in {"valid", "available"}
+                and np.isfinite(qt_ms)
+                and np.isfinite(rr_ms)
+                and rr_ms > 0
+            ):
+                paired_qtc_beats += 1
+
+    return {
+        "HR_bpm": waveform_entry(
+            summary.get("heart_rate_bpm"),
+            valid_beats=valid_count("rr_interval_ms", "rr_status"),
+            lead="II",
+        ),
+        "PR_ms": waveform_entry(
+            summary.get("pr_interval_ms"),
+            valid_beats=valid_count("pr_interval_ms", "pr_status"),
+            lead="II",
+        ),
+        "QRS_ms": waveform_entry(
+            summary.get("qrs_duration_ms"),
+            valid_beats=valid_count("qrs_duration_ms", "qrs_status"),
+            lead="II",
+        ),
+        "QT_ms": waveform_entry(
+            summary.get("qt_interval_ms"),
+            valid_beats=valid_count("qt_interval_ms", "qt_status"),
+            lead="II",
+        ),
+        "QTc_ms": waveform_entry(
+            summary.get("qtc_bazett_ms"),
+            valid_beats=paired_qtc_beats,
+            lead="II",
+        ),
+        "Axis_deg": waveform_entry(
+            summary.get("cardiac_axis_deg"),
+            valid_beats=0,
+            lead="I + aVF",
+        ),
+    }
+
+
+def _hybrid_measurements_for_analysis(
+    analysis: ECGAnalysis | None,
+    printed_report: PrintedECGReport | None,
+    summary_features: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    return build_hybrid_measurements(
+        printed_values_from_report(printed_report),
+        _waveform_measurements_from_analysis(analysis, summary_features),
+    )
+
+
+def _render_hybrid_measurements(
+    printed_report: PrintedECGReport | None,
+    waveform_measurements: dict[str, Any],
+) -> None:
+    hybrid = build_hybrid_measurements(
+        printed_values_from_report(printed_report),
+        waveform_measurements,
+    )
+    if not hybrid_measurements_have_values(hybrid):
+        return
+    with st.container(border=True, key="hybrid_measurements"):
+        st.subheader(
+            "Hybrid measurements — printed OCR vs waveform",
+            anchor=False,
+        )
+        st.caption(
+            "Printed OCR values are preferred for display when available and remain "
+            "unverified printout text; waveform-derived values are used only when no "
+            "printed value was extracted. Both values are shown when available, and "
+            "large differences are flagged for review."
+        )
+        st.dataframe(
+            pd.DataFrame(hybrid_measurement_rows(hybrid)),
+            hide_index=True,
+        )
+        st.caption(
+            "Display-only comparison. Hybrid values are not model features, model "
+            "predictions, or reliability inputs. QTc difference is informational "
+            "only: waveform QTc uses the Bazett correction, while the printed QTc "
+            "correction method is not identified by OCR."
+        )
 
 
 def _render_clinical_summary_metrics(
@@ -1638,6 +1765,12 @@ def _render_image_clinical_summary(
                     or "No interpretation text was confidently recognized."
                 )
             )
+
+    if analysis is not None:
+        _render_hybrid_measurements(
+            printed_report,
+            _waveform_measurements_from_analysis(analysis),
+        )
 
     nav_cols = st.columns(2, gap="small")
     nav_cols[0].button(
@@ -2960,6 +3093,10 @@ def _render_clinical_summary(
         st.caption(f"Analysis date: {_analysis_time_label()}")
         _render_clinical_summary_metrics(analysis)
     _render_clinical_findings(analysis)
+    _render_hybrid_measurements(
+        st.session_state.get("ecg_printed_report"),
+        _waveform_measurements_from_analysis(analysis),
+    )
 
 
 def _frame_records(frame: pd.DataFrame) -> list[dict[str, Any]]:
@@ -2971,9 +3108,11 @@ def _build_research_report_payload(
     record_name: str,
     record_metadata: Any,
     record_id: str | None = None,
+    printed_report: PrintedECGReport | None = None,
 ) -> dict[str, Any]:
     resolved_record_id = record_id or Path(record_name).stem
     metadata = record_metadata if isinstance(record_metadata, dict) else {}
+    summary_features = _summary_features(analysis)
     return {
         "report_type": "12-lead ECG research analysis",
         "research_only": True,
@@ -2992,7 +3131,12 @@ def _build_research_report_payload(
             "lead_names": list(analysis.lead_names),
             "units": "mV",
         },
-        "summary_features": _summary_features(analysis),
+        "summary_features": summary_features,
+        "hybrid_measurements": _hybrid_measurements_for_analysis(
+            analysis,
+            printed_report,
+            summary_features,
+        ),
         "record_reliability": _frame_records(analysis.record_reliability),
         "interval_measurements": _frame_records(analysis.intervals),
         "quality_by_lead": _frame_records(analysis.quality_report),
@@ -3009,6 +3153,7 @@ def _build_research_report(analysis: ECGAnalysis) -> bytes:
         str(st.session_state.get("analysis_record_id", Path(
             str(st.session_state.get("analysis_record_name", "ecg_analysis"))
         ).stem)),
+        printed_report=st.session_state.get("ecg_printed_report"),
     )
     return serialize_research_report(report)
 

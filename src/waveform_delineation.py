@@ -150,11 +150,96 @@ def _aligned_sample_indices(
     return aligned
 
 
+def _nearest_candidate_in_window(
+    candidates: list[int],
+    low: float,
+    high: float,
+    target: float,
+) -> int | None:
+    """Return the candidate nearest ``target`` inside ``[low, high]``."""
+    if not candidates:
+        return None
+    if not (np.isfinite(low) and np.isfinite(high) and np.isfinite(target)):
+        return None
+    if high < low:
+        return None
+    in_window = [candidate for candidate in candidates if low <= candidate <= high]
+    if not in_window:
+        return None
+    return min(in_window, key=lambda candidate: (abs(candidate - target), candidate))
+
+
+def _window_matched_wave_samples(
+    candidates: list[int],
+    r_peaks: list[int],
+    qrs_onsets: list[int | None],
+    qrs_offsets: list[int | None],
+    fs: float,
+    sample_count: int,
+    wave_name: str,
+) -> list[int | None]:
+    """Assign Q/S/T candidates to beats with the project's beat windows.
+
+    Candidates are matched per beat by proximity to established windows
+    around QRS boundaries instead of by list position, so a missing or extra
+    detection for one beat cannot shift every later beat's landmark. Beats
+    without a candidate inside their window remain ``None``.
+    """
+    matched: list[int | None] = [None] * len(r_peaks)
+    for beat_index, r_peak in enumerate(r_peaks):
+        onset = qrs_onsets[beat_index] if beat_index < len(qrs_onsets) else None
+        offset = qrs_offsets[beat_index] if beat_index < len(qrs_offsets) else None
+        if wave_name == "Q":
+            low = onset - 0.002 * fs if onset is not None else r_peak - 0.160 * fs
+            high = float(r_peak)
+            target = (low + high) / 2.0
+        elif wave_name == "S":
+            low = float(r_peak)
+            high = float(offset) if offset is not None and offset >= r_peak else r_peak + 0.070 * fs
+            target = (low + high) / 2.0
+        elif wave_name == "T":
+            base_offset = (
+                float(offset)
+                if offset is not None and offset >= r_peak
+                else r_peak + 0.070 * fs
+            )
+            if beat_index + 1 < len(r_peaks):
+                rr_samples = r_peaks[beat_index + 1] - r_peak
+            elif beat_index > 0:
+                rr_samples = r_peak - r_peaks[beat_index - 1]
+            else:
+                rr_samples = int(round(0.800 * fs))
+            if rr_samples <= 0:
+                rr_samples = int(round(0.800 * fs))
+            low = base_offset
+            high = base_offset + 0.350 * rr_samples
+            if beat_index + 1 < len(r_peaks):
+                high = min(high, r_peaks[beat_index + 1] - 0.050 * fs)
+            if high <= low:
+                high = low + 0.350 * rr_samples
+            target = base_offset + 0.200 * fs
+        else:
+            return matched
+        low = max(0.0, min(float(sample_count - 1), low))
+        high = max(0.0, min(float(sample_count - 1), high))
+        matched[beat_index] = _nearest_candidate_in_window(
+            candidates, low, high, max(low, min(high, target))
+        )
+    return matched
+
+
 def delineate_pqrst(
     lead_ii: np.ndarray,
     fs: float,
 ) -> dict[str, list[int | None]]:
-    """Detect R-peaks and use DWT to delineate waves on filtered lead II."""
+    """Detect R-peaks and use DWT to delineate waves on filtered lead II.
+
+    P peaks keep the existing beat-index alignment (they are explicitly
+    re-matched to R peaks during interval extraction). Q, S, and T peaks are
+    instead assigned to beats by the QRS-boundary windows in
+    :func:`_window_matched_wave_samples`, so one beat's missing detection
+    cannot shift later beats' landmarks.
+    """
     ecg = np.asarray(lead_ii, dtype=np.float64)
     if ecg.ndim != 1:
         raise ValueError(f"Expected a one-dimensional lead II signal, got {ecg.shape}.")
@@ -217,11 +302,34 @@ def delineate_pqrst(
                 stacklevel=2,
             )
             return detected
-        for wave_name, key in WAVE_DELINEATION_KEYS.items():
-            detected[wave_name] = _aligned_sample_indices(
-                delineation.get(key),
-                beat_count=len(r_peaks),
+        detected["P"] = _aligned_sample_indices(
+            delineation.get(WAVE_DELINEATION_KEYS["P"]),
+            beat_count=len(r_peaks),
+            sample_count=ecg.size,
+        )
+        qrs_onsets = _aligned_sample_indices(
+            delineation.get("ECG_R_Onsets"),
+            beat_count=len(r_peaks),
+            sample_count=ecg.size,
+        )
+        qrs_offsets = _aligned_sample_indices(
+            delineation.get("ECG_R_Offsets"),
+            beat_count=len(r_peaks),
+            sample_count=ecg.size,
+        )
+        for wave_name in ("Q", "S", "T"):
+            candidates = _valid_sample_indices(
+                delineation.get(WAVE_DELINEATION_KEYS[wave_name]),
                 sample_count=ecg.size,
+            )
+            detected[wave_name] = _window_matched_wave_samples(
+                candidates,
+                r_peaks,
+                qrs_onsets,
+                qrs_offsets,
+                fs,
+                ecg.size,
+                wave_name,
             )
 
     return detected

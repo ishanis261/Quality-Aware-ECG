@@ -84,6 +84,16 @@ PER_BEAT_COLUMNS = [
     "beat_status",
     "rr_status",
 ]
+RESEARCH_MEASUREMENT_COLUMNS = [
+    "p_amplitude_mv",
+    "q_amplitude_mv",
+    "r_amplitude_mv",
+    "s_amplitude_mv",
+    "t_amplitude_mv",
+    "st_j60_mv",
+    "st_j80_mv",
+    "st_measurement_status",
+]
 
 
 def load_inputs(
@@ -559,6 +569,189 @@ def calculate_per_beat_intervals(
     return pd.DataFrame(rows, columns=PER_BEAT_COLUMNS)
 
 
+def _research_sample_value(signal: np.ndarray, sample: Any) -> float | None:
+    try:
+        index = float(sample)
+    except (TypeError, ValueError):
+        return None
+    if (
+        not np.isfinite(index)
+        or not index.is_integer()
+        or not 0 <= int(index) < signal.size
+    ):
+        return None
+    value = float(signal[int(index)])
+    return value if np.isfinite(value) else None
+
+
+def _matched_wave_samples_by_r(
+    delineation_table: pd.DataFrame | None,
+    wave_name: str,
+    sample_count: int,
+) -> dict[int, int]:
+    """Map R-peak samples to a single-window-matched wave sample, if unambiguous."""
+    if delineation_table is None:
+        return {}
+    if not {"wave_name", "sample_index", "matched_r_peak_sample"}.issubset(
+        delineation_table.columns
+    ):
+        return {}
+    wave_names = delineation_table["wave_name"].astype(str).str.strip().str.upper()
+    grouped: dict[int, list[int]] = {}
+    for _, row in delineation_table.loc[wave_names == wave_name].iterrows():
+        matched_r = pd.to_numeric(
+            pd.Series([row["matched_r_peak_sample"]]), errors="coerce"
+        ).iloc[0]
+        sample = pd.to_numeric(
+            pd.Series([row["sample_index"]]), errors="coerce"
+        ).iloc[0]
+        if pd.isna(matched_r) or pd.isna(sample):
+            continue
+        if not float(matched_r).is_integer() or not float(sample).is_integer():
+            continue
+        if not 0 <= int(sample) < sample_count:
+            continue
+        grouped.setdefault(int(matched_r), []).append(int(sample))
+    return {
+        r_peak: samples[0]
+        for r_peak, samples in grouped.items()
+        if len(samples) == 1
+    }
+
+
+def add_research_measurements(
+    per_beat: pd.DataFrame,
+    lead_ii_signal: np.ndarray,
+    fs: float,
+    delineation_table: pd.DataFrame | None = None,
+) -> pd.DataFrame:
+    """Append per-beat fiducial amplitudes and ST levels as research estimates.
+
+    Amplitudes are read from ``lead_ii_signal`` at the matched P/Q/R/S/T
+    samples (P from the existing per-beat table, Q/S/T from the waveform
+    delineation table's explicit R matches). ST levels at J+60 ms and
+    J+80 ms are interpolated from the signal relative to a pre-QRS baseline
+    (median of the 40 ms window ending 10 ms before QRS onset), following
+    the existing QRS bracket rule. Missing or inconsistent landmarks yield
+    NaN values with an explicit ``st_measurement_status``; nothing is
+    fabricated. These additive columns are research outputs only: they are
+    never selected by the 183/184-feature model contracts, reliability
+    scoring, or risk assessment.
+    """
+    signal = np.asarray(lead_ii_signal, dtype=np.float64)
+    if signal.ndim != 1:
+        raise ValueError(
+            f"Expected a one-dimensional lead II signal, got {signal.shape}."
+        )
+    if not np.isfinite(fs) or fs <= 0.0:
+        raise ValueError(f"Sampling frequency must be finite and positive, got {fs}.")
+
+    result = per_beat.copy()
+    for column in RESEARCH_MEASUREMENT_COLUMNS:
+        result[column] = np.nan
+    result["st_measurement_status"] = "unavailable"
+
+    required = {
+        "r_peak_sample",
+        "p_peak_sample",
+        "qrs_onset_sample",
+        "qrs_offset_sample",
+    }
+    if not required.issubset(result.columns):
+        result["st_measurement_status"] = "missing_landmark_columns"
+        return result
+
+    matched_by_wave = {
+        wave_name: _matched_wave_samples_by_r(
+            delineation_table, wave_name, signal.size
+        )
+        for wave_name in ("Q", "S", "T")
+    }
+
+    def interpolated(offset_sample: int, delay_ms: float) -> float | None:
+        position = offset_sample + delay_ms * fs / 1000.0
+        if position < 0.0 or position > signal.size - 1:
+            return None
+        low_index = int(np.floor(position))
+        high_index = int(np.ceil(position))
+        low_value = float(signal[low_index])
+        high_value = float(signal[high_index])
+        if not (np.isfinite(low_value) and np.isfinite(high_value)):
+            return None
+        if low_index == high_index:
+            return low_value
+        fraction = position - low_index
+        return low_value + fraction * (high_value - low_value)
+
+    for index, row in result.iterrows():
+        r_peak = row["r_peak_sample"]
+        amplitudes = {
+            "p_amplitude_mv": _research_sample_value(signal, row["p_peak_sample"]),
+            "q_amplitude_mv": None,
+            "r_amplitude_mv": _research_sample_value(signal, r_peak),
+            "s_amplitude_mv": None,
+            "t_amplitude_mv": None,
+        }
+        try:
+            r_key = int(float(r_peak))
+        except (TypeError, ValueError):
+            r_key = None
+        if r_key is not None:
+            for wave_name, column in (
+                ("Q", "q_amplitude_mv"),
+                ("S", "s_amplitude_mv"),
+                ("T", "t_amplitude_mv"),
+            ):
+                matched_sample = matched_by_wave[wave_name].get(r_key)
+                if matched_sample is not None:
+                    amplitudes[column] = _research_sample_value(
+                        signal, matched_sample
+                    )
+        for column, value in amplitudes.items():
+            result.at[index, column] = np.nan if value is None else value
+
+        onset_value = _research_sample_value(signal, row["qrs_onset_sample"])
+        offset_value = _research_sample_value(signal, row["qrs_offset_sample"])
+        onset = row["qrs_onset_sample"]
+        offset = row["qrs_offset_sample"]
+        try:
+            onset_int = int(float(onset))
+            offset_int = int(float(offset))
+            r_int = int(float(r_peak))
+        except (TypeError, ValueError):
+            result.at[index, "st_measurement_status"] = "missing_boundary"
+            continue
+        if onset_value is None or offset_value is None:
+            result.at[index, "st_measurement_status"] = "missing_boundary"
+            continue
+        if not onset_int < r_int <= offset_int:
+            result.at[index, "st_measurement_status"] = "invalid_boundary_order"
+            continue
+
+        baseline_start = onset_int - int(round(0.040 * fs))
+        baseline_end = onset_int - int(round(0.010 * fs))
+        if baseline_start < 0 or baseline_end <= baseline_start:
+            result.at[index, "st_measurement_status"] = "baseline_unavailable"
+            continue
+        baseline_segment = signal[baseline_start:baseline_end]
+        finite_baseline = baseline_segment[np.isfinite(baseline_segment)]
+        if finite_baseline.size == 0:
+            result.at[index, "st_measurement_status"] = "baseline_unavailable"
+            continue
+        baseline = float(np.median(finite_baseline))
+
+        j60 = interpolated(offset_int, 60.0)
+        j80 = interpolated(offset_int, 80.0)
+        if j60 is not None:
+            result.at[index, "st_j60_mv"] = j60 - baseline
+        if j80 is not None:
+            result.at[index, "st_j80_mv"] = j80 - baseline
+        result.at[index, "st_measurement_status"] = (
+            "measured" if j60 is not None else "out_of_range"
+        )
+    return result
+
+
 def summarize_intervals(per_beat: pd.DataFrame) -> pd.DataFrame:
     """Summarize interval values while separating valid and flagged counts."""
     rows = []
@@ -761,6 +954,9 @@ def main() -> None:
         fs,
         lead_name=lead_names[lead_ii_index],
         p_peak_matches=p_peak_matches,
+    )
+    per_beat = add_research_measurements(
+        per_beat, lead_ii, fs, delineation_table
     )
     summary = summarize_intervals(per_beat)
 

@@ -5,6 +5,12 @@
     "description": "Returned probabilities are native XGBoost positive-class probabilities or CNN sigmoid outputs. No post-hoc probability calibration was performed."
   },
   "models": {
+    "random_forest": {
+      "artifact": "../saved_models/random_forest.joblib",
+      "report": "../reports/random_forest_report.json",
+      "input_kind": "tabular_features",
+      "threshold_source": "selected_thresholds in report"
+    },
     "xgboost": {
       "artifact": "../saved_models/xgboost_model.joblib",
       "report": "../reports/xgboost_report.json",
