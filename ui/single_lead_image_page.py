@@ -23,6 +23,30 @@ def _positive_value(raw: str, field_name: str) -> float:
     return value
 
 
+def _render_single_lead_quality(result: LeadIIImageAnalysis) -> None:
+    """Render the additive single-lead image-derived signal-quality panel."""
+    from ui.single_lead_quality import assess_single_lead_quality, quality_metrics_frame
+
+    quality = assess_single_lead_quality(
+        result.signal_mv,
+        result.sampling_rate_hz,
+        result.calibration_validated,
+    )
+    with st.container(border=True):
+        st.subheader("Signal quality (single-lead image-derived research estimate)", anchor=False)
+        st.caption(
+            "Estimated from the calibrated reconstructed signal (not the pre-filtered trace). "
+            "Research heuristic only; not connected to reliability, risk, or any model."
+        )
+        st.dataframe(
+            quality_metrics_frame(quality),
+            hide_index=True,
+            width="stretch",
+        )
+        if quality.status == "unavailable":
+            st.warning(quality.reason or "Quality assessment unavailable.")
+
+
 def _render_analysis(result: LeadIIImageAnalysis) -> None:
     if result.reason:
         st.warning(result.reason, title=result.quality_status)
@@ -74,6 +98,8 @@ def _render_analysis(result: LeadIIImageAnalysis) -> None:
     if result.signal_mv is None:
         st.info("No numerical mV signal or derived measurements were produced.")
         return
+
+    _render_single_lead_quality(result)
 
     time_seconds = np.arange(result.signal_mv.size, dtype=np.float64) / result.sampling_rate_hz
     chart_data = pd.DataFrame(
