@@ -12,6 +12,7 @@ import pytest
 from ui.single_lead_measurements import (
     compute_single_lead_measurements,
     measurements_to_frame,
+    summarize_single_lead_intervals,
     summary_to_dict,
 )
 
@@ -349,3 +350,21 @@ def test_missing_landmarks_remain_unavailable() -> None:
             assert beat.approximate_qrs_width_ms > 0
         if beat.qt_interval_ms_tpeak_proxy is not None:
             assert beat.qt_interval_ms_tpeak_proxy > 0
+
+
+def test_summarize_single_lead_intervals_retains_unavailable_as_none() -> None:
+    rows, summary = compute_single_lead_measurements(_synthetic_ecg(fs=500.0, seconds=10.0, bpm=60.0), 500.0)
+    aggregated = summarize_single_lead_intervals(rows)
+    assert set(aggregated) == {
+        "pr_interval_ms",
+        "approximate_qrs_width_ms",
+        "qt_interval_ms_tpeak_proxy",
+        "st_j60_mv",
+        "st_j80_mv",
+    }
+    pr_median, pr_count = aggregated["pr_interval_ms"]
+    assert pr_count == summary.beats_with_pr
+    assert (pr_median is None) == (pr_count == 0)
+
+    empty_agg = summarize_single_lead_intervals([])
+    assert all(val is None and count == 0 for val, count in empty_agg.values())

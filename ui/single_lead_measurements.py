@@ -612,7 +612,6 @@ def measurements_to_frame(
                 "p_onset_sample": beat.landmarks.p_onset_sample,
                 "qrs_onset_sample": beat.landmarks.qrs_onset_sample,
                 "qrs_offset_sample": beat.landmarks.qrs_offset_sample,
-                "qrs_offset_sample": beat.landmarks.qrs_offset_sample,
                 "t_peak_sample": beat.landmarks.t_peak_sample,
                 "p_amplitude_mv": beat.landmarks.p_amplitude_mv,
                 "q_amplitude_mv": beat.landmarks.q_amplitude_mv,
@@ -668,6 +667,31 @@ def summary_to_dict(summary: SingleLeadMeasurementSummary) -> dict[str, Any]:
         "beats_with_st_j80": summary.beats_with_st_j80,
         "note": summary.note,
     }
+
+
+def summarize_single_lead_intervals(
+    rows: Sequence[SingleLeadBeatMeasurement],
+) -> dict[str, tuple[float | None, int]]:
+    """Return finite strip medians and valid beat counts without fabricating missing values."""
+    specs = (
+        ("pr_interval_ms", lambda beat: beat.pr_interval_ms),
+        ("approximate_qrs_width_ms", lambda beat: beat.approximate_qrs_width_ms),
+        ("qt_interval_ms_tpeak_proxy", lambda beat: beat.qt_interval_ms_tpeak_proxy),
+        ("st_j60_mv", lambda beat: beat.st_j60_mv),
+        ("st_j80_mv", lambda beat: beat.st_j80_mv),
+    )
+    summary: dict[str, tuple[float | None, int]] = {}
+    for key, getter in specs:
+        finite = [
+            val
+            for val in (_finite_float(getter(beat)) for beat in rows)
+            if val is not None
+        ]
+        summary[key] = (
+            (float(np.median(finite)) if finite else None),
+            len(finite),
+        )
+    return summary
 
 
 def _q_or_s_t_candidates(

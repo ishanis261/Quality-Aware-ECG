@@ -83,6 +83,7 @@ MODEL_ORDER = (
     "reliability_guided_xgboost_full",
 )
 EVALUATION_REPORTS = (
+    ("Random Forest baseline", "random_forest_baseline_report.json"),
     ("Baseline XGBoost", "xgboost_report.json"),
     ("Reliability-guided XGBoost", "reliability_guided_report.json"),
     ("Reliability-guided XGBoost · full", "reliability_guided_full_report.json"),
@@ -209,7 +210,7 @@ def _clear_active_analysis_state() -> None:
         "analysis_source_key",
         "analysis_completed_at",
     ):
-        st.session_state[key] = None
+        st.session_state.pop(key, None)
 
 
 def _model_readiness_status() -> tuple[dict[str, bool], str | None]:
@@ -2188,6 +2189,11 @@ def _render_doctor_dashboard(
             ),
         )
         if not pkg_rendered:
+            if img_proc.reconstruction.signal is None:
+                st.error(
+                    img_proc.reconstruction.reason
+                    or "The reconstructed signal did not meet the model input contract."
+                )
             _render_image_clinical_summary(
                 printed_report,
                 active_analysis,

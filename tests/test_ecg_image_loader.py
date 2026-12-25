@@ -1224,6 +1224,492 @@ class ECGImageDocumentTests(unittest.TestCase):
         self.assertGreaterEqual(len(processing.reconstruction.lead_waveforms), 10)
         self.assertIsNone(processing.reconstruction.signal)
 
+    def test_grid_strength_suppresses_shadowed_dark_waveform_ink_leakage(self) -> None:
+        from ui.ecg_image_processing import _grid_strength_map, detect_ecg_grid
+
+        width, height, px_per_mm = 1500, 1050, 4
+        img = Image.new("RGB", (width, height), (244, 232, 224))
+        draw = ImageDraw.Draw(img)
+        for x in range(40, width - 40, px_per_mm):
+            is_maj = ((x - 40) % (5 * px_per_mm)) == 0
+            draw.line(
+                [(x, 80), (x, height - 80)],
+                fill=(206, 128, 134) if is_maj else (238, 178, 186),
+                width=2 if is_maj else 1,
+            )
+        for y in range(80, height - 80, px_per_mm):
+            is_maj = ((y - 80) % (5 * px_per_mm)) == 0
+            draw.line(
+                [(40, y), (width - 40, y)],
+                fill=(206, 128, 134) if is_maj else (238, 178, 186),
+                width=2 if is_maj else 1,
+            )
+
+        t = np.arange(0, 1280)
+        wave = np.where((t % 160) < 8, 48.0 * np.sin((t % 160) / 8.0 * np.pi), 5.0 * np.sin(t / 14.0))
+        trace_mask_img = Image.new("L", (width, height), 0)
+        trace_draw = ImageDraw.Draw(trace_mask_img)
+        for row in range(6):
+            by = 190 + row * 145
+            pts = [(110 + int(x), int(round(by - wave[x]))) for x in range(1280)]
+            draw.line(pts, fill=(24, 24, 24), width=3)
+            trace_draw.line(pts, fill=255, width=3)
+
+        yy, xx = np.mgrid[0:height, 0:width].astype(np.float32)
+        shade = 0.92 - 0.42 * (xx / width)
+        bgr = cv2.cvtColor(
+            np.clip(np.asarray(img, dtype=np.float32) * shade[..., None], 0, 255).astype(np.uint8),
+            cv2.COLOR_RGB2BGR,
+        )
+        bgr = cv2.GaussianBlur(bgr, (3, 3), 0.55)
+        ok, buf = cv2.imencode(".jpg", bgr, [cv2.IMWRITE_JPEG_QUALITY, 75])
+        self.assertTrue(ok)
+        photo = cv2.imdecode(buf, cv2.IMREAD_COLOR)
+
+        gs = _grid_strength_map(photo)
+        core_trace = np.asarray(trace_mask_img) > 0
+        self.assertLess(float(np.mean(gs[core_trace])), 10.0)
+        grid = detect_ecg_grid(photo)
+        self.assertTrue(grid.detected, grid.failure_reason)
+        self.assertGreaterEqual(grid.confidence, 0.45)
+
+        # Control: heavy shadowed waveforms without any grid must still fail closed.
+        no_grid = Image.new("RGB", (width, height), (242, 232, 224))
+        ndraw = ImageDraw.Draw(no_grid)
+        for row in range(6):
+            by = 190 + row * 145
+            pts = [(110 + int(x), int(round(by - wave[x]))) for x in range(1280)]
+            ndraw.line(pts, fill=(24, 24, 24), width=3)
+        no_grid_bgr = cv2.cvtColor(
+            np.clip(np.asarray(no_grid, dtype=np.float32) * shade[..., None], 0, 255).astype(np.uint8),
+            cv2.COLOR_RGB2BGR,
+        )
+        no_grid_grid = detect_ecg_grid(no_grid_bgr)
+        self.assertFalse(no_grid_grid.detected)
+        self.assertLess(no_grid_grid.confidence, 0.45)
+
+    def test_major_grid_recovery_uses_physical_pulses_without_assuming_speed_or_gain(self) -> None:
+        from ui.ecg_image_processing import analyze_ecg_image
+
+        width, height, px_per_mm = 1500, 1080, 3
+        major_px = 5 * px_per_mm
+        img = Image.new("RGB", (width, height), (244, 234, 226))
+        draw = ImageDraw.Draw(img)
+        # Draw crisp 5 mm major grid and ultra-faint 1 mm lines eroded by Gaussian/JPEG blur.
+        for x in range(45, width - 45, px_per_mm):
+            is_maj = ((x - 45) % major_px) == 0
+            draw.line(
+                [(x, 90), (x, height - 90)],
+                fill=(208, 128, 134) if is_maj else (240, 224, 218),
+                width=2 if is_maj else 1,
+            )
+        for y in range(90, height - 90, px_per_mm):
+            is_maj = ((y - 90) % major_px) == 0
+            draw.line(
+                [(45, y), (width - 45, y)],
+                fill=(208, 128, 134) if is_maj else (240, 224, 218),
+                width=2 if is_maj else 1,
+            )
+
+        t = np.arange(0, 1180)
+        wave = np.where((t % 150) < 6, 26.0 * np.sin((t % 150) / 6.0 * np.pi), 3.0 * np.sin(t / 14.0))
+        pulse_w = 5 * px_per_mm
+        pulse_h = 10 * px_per_mm
+        for row in range(6):
+            by = 200 + row * 135
+            draw.line(
+                [
+                    (85, by),
+                    (98, by),
+                    (98, by - pulse_h),
+                    (98 + pulse_w, by - pulse_h),
+                    (98 + pulse_w, by),
+                    (98 + pulse_w + 15, by),
+                ],
+                fill=(20, 20, 20),
+                width=2,
+            )
+            pts = [(175 + int(x), int(round(by - wave[x]))) for x in range(1180)]
+            draw.line(pts, fill=(24, 24, 24), width=2)
+
+        yy, xx = np.mgrid[0:height, 0:width].astype(np.float32)
+        shade = 0.94 - 0.28 * (xx / width)
+        blurred = cv2.GaussianBlur(
+            cv2.cvtColor(
+                np.clip(np.asarray(img, dtype=np.float32) * shade[..., None], 0, 255).astype(np.uint8),
+                cv2.COLOR_RGB2BGR,
+            ),
+            (3, 3),
+            0.85,
+        )
+        ok, buf = cv2.imencode(".jpg", blurred, [cv2.IMWRITE_JPEG_QUALITY, 68])
+        self.assertTrue(ok)
+        jpg = cv2.imdecode(buf, cv2.IMREAD_COLOR)
+        jpg_pil = Image.fromarray(cv2.cvtColor(jpg, cv2.COLOR_BGR2RGB))
+
+        result = analyze_ecg_image(jpg_pil, manual_rotation_degrees=0)
+        self.assertTrue(result.grid.detected, result.grid.failure_reason)
+        self.assertAlmostEqual(result.grid.pixels_per_mm or 0.0, float(px_per_mm), delta=0.6)
+        self.assertGreaterEqual(len(result.calibration_pulses), 3)
+        self.assertIsNone(result.paper_speed_mm_s)
+        self.assertIsNone(result.gain_mm_per_mv)
+        self.assertEqual(result.calibration_confidence, 0.0)
+        self.assertEqual(len(result.lead_waveforms), 0)
+        self.assertIsNone(result.reconstructed_signal)
+
+        # Control: same 5 mm-only grid WITHOUT physical calibration pulses must fail closed.
+        no_pulse = Image.new("RGB", (width, height), (244, 234, 226))
+        np_draw = ImageDraw.Draw(no_pulse)
+        for x in range(45, width - 45, px_per_mm):
+            is_maj = ((x - 45) % major_px) == 0
+            np_draw.line(
+                [(x, 90), (x, height - 90)],
+                fill=(208, 128, 134) if is_maj else (240, 224, 218),
+                width=2 if is_maj else 1,
+            )
+        for y in range(90, height - 90, px_per_mm):
+            is_maj = ((y - 90) % major_px) == 0
+            np_draw.line(
+                [(45, y), (width - 45, y)],
+                fill=(208, 128, 134) if is_maj else (240, 224, 218),
+                width=2 if is_maj else 1,
+            )
+        for row in range(6):
+            by = 200 + row * 135
+            pts = [(175 + int(x), int(round(by - wave[x]))) for x in range(1180)]
+            np_draw.line(pts, fill=(24, 24, 24), width=2)
+        np_blurred = cv2.GaussianBlur(
+            cv2.cvtColor(
+                np.clip(np.asarray(no_pulse, dtype=np.float32) * shade[..., None], 0, 255).astype(np.uint8),
+                cv2.COLOR_RGB2BGR,
+            ),
+            (3, 3),
+            0.85,
+        )
+        ok, np_buf = cv2.imencode(".jpg", np_blurred, [cv2.IMWRITE_JPEG_QUALITY, 68])
+        self.assertTrue(ok)
+        np_jpg = cv2.imdecode(np_buf, cv2.IMREAD_COLOR)
+        np_res = analyze_ecg_image(
+            Image.fromarray(cv2.cvtColor(np_jpg, cv2.COLOR_BGR2RGB)),
+            manual_rotation_degrees=0,
+        )
+        self.assertFalse(np_res.grid.detected)
+        self.assertIsNone(np_res.grid.pixels_per_mm)
+        self.assertIsNotNone(np_res.grid.major_grid_px)
+        self.assertIsNone(np_res.reconstructed_signal)
+
+    def test_calibration_ocr_separator_errors_and_missing_pair_fail_closed(self) -> None:
+        from ui.ecg_image_processing import OCRSpan, _merge_same_line_spans, _parse_calibration
+
+        for speed_tok, gain_tok in (
+            ("25 mm|s", "10 mm|mV"),
+            ("25 mm\\s", "10 mm\\mV"),
+            ("25 mmls", "10 mmlmV"),
+            ("25 mm:s", "10 mm1mV"),
+            ("25 mm per s", "10 mm per mV"),
+            ("25 mm s", "10 mm mV"),
+        ):
+            spans = [
+                OCRSpan(text=speed_tok, confidence=0.92, box=(20, 800, 140, 820), source="ocr"),
+                OCRSpan(text=gain_tok, confidence=0.89, box=(160, 800, 290, 820), source="ocr"),
+            ]
+            speed, gain, conf = _parse_calibration(f"{speed_tok} {gain_tok}", spans, "")
+            self.assertEqual(speed, 25.0, msg=speed_tok)
+            self.assertEqual(gain, 10.0, msg=gain_tok)
+            self.assertAlmostEqual(conf, 0.89, places=4)
+
+        # Three-token horizontal split ('25' + 'mm' + '/s') must merge cleanly.
+        split_spans = _merge_same_line_spans(
+            [
+                OCRSpan(text="25", confidence=0.94, box=(20, 800, 42, 818), source="footer"),
+                OCRSpan(text="mm", confidence=0.91, box=(46, 800, 76, 818), source="footer"),
+                OCRSpan(text="/s", confidence=0.88, box=(78, 800, 96, 818), source="footer"),
+                OCRSpan(text="10", confidence=0.95, box=(120, 800, 142, 818), source="footer"),
+                OCRSpan(text="mm", confidence=0.90, box=(146, 800, 176, 818), source="footer"),
+                OCRSpan(text="/mV", confidence=0.86, box=(178, 800, 212, 818), source="footer"),
+            ]
+        )
+        sp, gn, cf = _parse_calibration(" ".join(s.text for s in split_spans), split_spans, "")
+        self.assertEqual((sp, gn), (25.0, 10.0))
+        self.assertAlmostEqual(cf, 0.86, places=4)
+
+        # Strong speed never masks weak gain confidence; missing one fails closed.
+        weak_gain = [
+            OCRSpan(text="25 mm/s", confidence=0.96, box=(20, 800, 120, 820), source="ocr"),
+            OCRSpan(text="10 mm/mV", confidence=0.62, box=(140, 800, 260, 820), source="ocr"),
+        ]
+        sp_w, gn_w, cf_w = _parse_calibration("25 mm/s 10 mm/mV", weak_gain, "")
+        self.assertEqual((sp_w, gn_w), (25.0, 10.0))
+        self.assertAlmostEqual(cf_w, 0.62, places=4)
+
+        only_speed = [OCRSpan(text="25 mm/s", confidence=0.97, box=(20, 800, 120, 820), source="ocr")]
+        sp_m, gn_m, cf_m = _parse_calibration("25 mm/s", only_speed, "")
+        self.assertEqual(sp_m, 25.0)
+        self.assertIsNone(gn_m)
+        self.assertEqual(cf_m, 0.0)
+
+    def test_metadata_bands_detect_small_text_and_middle_band_under_shadows(self) -> None:
+        from ui.ecg_image_processing import _ocr_metadata_bands, _parse_calibration
+
+        width, height, px_per_mm = 1600, 900, 4
+        small_font = _load_font(13)
+        hdr_font = _load_font(20)
+
+        def _make_pink_sheet() -> Image.Image:
+            canvas = Image.new("RGB", (width, height), (249, 240, 234))
+            draw = ImageDraw.Draw(canvas)
+            for x in range(40, width - 40, px_per_mm):
+                is_maj = ((x - 40) % (5 * px_per_mm)) == 0
+                draw.line(
+                    [(x, 60), (x, height - 60)],
+                    fill=(212, 132, 138) if is_maj else (240, 200, 204),
+                    width=2 if is_maj else 1,
+                )
+            for y in range(60, height - 60, px_per_mm):
+                is_maj = ((y - 60) % (5 * px_per_mm)) == 0
+                draw.line(
+                    [(40, y), (width - 40, y)],
+                    fill=(212, 132, 138) if is_maj else (240, 200, 204),
+                    width=2 if is_maj else 1,
+                )
+            return canvas
+
+        def _shadow_jpg(canvas: Image.Image) -> np.ndarray:
+            arr = np.asarray(canvas, dtype=np.float32)
+            yy, xx = np.mgrid[0:height, 0:width]
+            shade = 0.94 - 0.34 * (xx / width) - 0.10 * (yy / height)
+            bgr = cv2.cvtColor(np.clip(arr * shade[..., None], 0, 255).astype(np.uint8), cv2.COLOR_RGB2BGR)
+            ok, buf = cv2.imencode(".jpg", bgr, [cv2.IMWRITE_JPEG_QUALITY, 75])
+            self.assertTrue(ok)
+            return cv2.imdecode(buf, cv2.IMREAD_COLOR)
+
+        # Case 1: Small (13 px) calibration text in footer on a wide (1600 px) shadowed JPEG.
+        footer_img = _make_pink_sheet()
+        fdraw = ImageDraw.Draw(footer_img)
+        fdraw.text((80, 40), "ID: 771122   HR: 70 bpm", font=hdr_font, fill=(25, 25, 25))
+        fdraw.text((120, height - 75), "25mm/s   10mm/mV   150Hz", font=small_font, fill=(35, 35, 35))
+        footer_spans = _ocr_metadata_bands(_shadow_jpg(footer_img))
+        sp_f, gn_f, cf_f = _parse_calibration(" ".join(s.text for s in footer_spans), footer_spans, "")
+        self.assertEqual((sp_f, gn_f), (25.0, 10.0))
+        self.assertGreaterEqual(cf_f, 0.80)
+
+        # Case 2: Calibration text printed in middle divider band (~52% height).
+        mid_img = _make_pink_sheet()
+        mdraw = ImageDraw.Draw(mid_img)
+        mdraw.text((80, 40), "ID: 771133   500 Hz", font=hdr_font, fill=(25, 25, 25))
+        mdraw.text((220, int(height * 0.52)), "25 mm/s    10 mm/mV", font=small_font, fill=(35, 35, 35))
+        mdraw.text((80, height - 75), "Filter: 0.05-150 Hz", font=hdr_font, fill=(25, 25, 25))
+        mid_spans = _ocr_metadata_bands(_shadow_jpg(mid_img))
+        sp_m2, gn_m2, cf_m2 = _parse_calibration(" ".join(s.text for s in mid_spans), mid_spans, "")
+        self.assertEqual((sp_m2, gn_m2), (25.0, 10.0))
+        self.assertGreaterEqual(cf_m2, 0.80)
+
+        # Case 3: Missing calibration text must never be inferred from grid spacing.
+        bare_img = _make_pink_sheet()
+        bdraw = ImageDraw.Draw(bare_img)
+        bdraw.text((80, 40), "ID: 771144", font=hdr_font, fill=(25, 25, 25))
+        bare_spans = _ocr_metadata_bands(_shadow_jpg(bare_img))
+        sp_b, gn_b, cf_b = _parse_calibration(" ".join(s.text for s in bare_spans), bare_spans, "")
+        self.assertIsNone(sp_b)
+        self.assertIsNone(gn_b)
+        self.assertEqual(cf_b, 0.0)
+
+    def test_ambiguous_lead_tokens_and_explicit_confirmation_stay_strict(self) -> None:
+        from ui.ecg_image_processing import OCRSpan, _explicit_lead_hits, _normalize_lead_token
+
+        for raw, expected in (
+            ("I", "I"),
+            ("II", "II"),
+            ("III", "III"),
+            ("aVR", "AVR"),
+            ("aVL", "AVL"),
+            ("aVF", "AVF"),
+            ("V1", "V1"),
+            ("V2", "V2"),
+            ("V3", "V3"),
+            ("V4", "V4"),
+            ("V5", "V5"),
+            ("V6", "V6"),
+        ):
+            self.assertEqual(_normalize_lead_token(raw), expected, msg=raw)
+
+        # Bare 'l' / '1' outside label/pulse alignment must never be accepted.
+        self.assertIsNone(_normalize_lead_token("l"))
+        self.assertIsNone(_normalize_lead_token("1"))
+
+        # Pipe/OCR separator errors only normalize inside explicit label zones with capped confidence.
+        spans = [
+            OCRSpan(text="|I", confidence=0.95, box=(80, 260, 110, 282), source="label-column-limb"),
+            OCRSpan(text="II|", confidence=0.95, box=(80, 420, 120, 442), source="label-column-limb"),
+            OCRSpan(text="aV|", confidence=0.95, box=(460, 260, 505, 282), source="label-column-q1"),
+            OCRSpan(text="V|", confidence=0.95, box=(880, 260, 915, 282), source="label-column-chest"),
+            OCRSpan(text="vl", confidence=0.95, box=(460, 420, 495, 442), source="label-column-limb"),
+        ]
+        hits = _explicit_lead_hits(spans, width=1600, height=1100)
+        by_lead = {lead: (conf, src) for lead, conf, _, src in hits}
+        self.assertLessEqual(by_lead["II"][0], 0.72)
+        self.assertLessEqual(by_lead["III"][0], 0.72)
+        self.assertEqual(by_lead["V1"][0], 0.95)
+        self.assertIn("AVL", by_lead)
+        # Ambiguous 'vl' stays weak layout-anchor only (never >= 0.72 explicit confirmation).
+        ambig = [h for h in hits if h[3] == "ambiguous-layout-anchor"]
+        self.assertEqual(len(ambig), 1)
+        self.assertLessEqual(ambig[0][1], 0.55)
+
+    def test_baseline_guided_ocr_recovers_small_labels_in_3x4_and_6x2_and_missing_stays_fail_closed(self) -> None:
+        from ui.ecg_image_processing import (
+            _assign_layout_regions,
+            _detect_waveform_row_baselines,
+            _explicit_lead_hits,
+            _ocr_label_columns,
+        )
+
+        # Case 1: 3x4 pink-grid shadowed sheet with small faded labels near waveform baselines.
+        w, h, px_mm = 1800, 1200, 4
+        img34 = Image.new("RGB", (w, h), (249, 240, 234))
+        d34 = ImageDraw.Draw(img34)
+        for x in range(40, w - 40, px_mm):
+            is_maj = ((x - 40) % (5 * px_mm)) == 0
+            d34.line([(x, 80), (x, h - 80)], fill=(210, 130, 136) if is_maj else (240, 200, 204), width=2 if is_maj else 1)
+        for y in range(80, h - 80, px_mm):
+            is_maj = ((y - 80) % (5 * px_mm)) == 0
+            d34.line([(40, y), (w - 40, y)], fill=(210, 130, 136) if is_maj else (240, 200, 204), width=2 if is_maj else 1)
+
+        lbl_font = _load_font(17)
+        cols34 = (("Lead I", "Lead II", "Lead III"), ("aVR", "aVL", "aVF"), ("V1", "V2", "V3"), ("V4", "V5", "V6"))
+        col_w = (w - 220) / 4.0
+        for r_idx in range(3):
+            by = 280 + r_idx * 270
+            for c_idx, col_leads in enumerate(cols34):
+                lx = int(120 + c_idx * col_w)
+                d34.text((lx, by - 48), col_leads[r_idx], font=lbl_font, fill=(38, 38, 38))
+                sx = lx + 4
+                ex = int(120 + (c_idx + 1) * col_w) - 24
+                xs = np.arange(sx, ex)
+                ys = by - np.round(_ecg_wave((xs - sx) * 1.1, 28.0)).astype(int)
+                d34.line(list(zip(xs.tolist(), ys.tolist())), fill=(20, 20, 20), width=2)
+
+        arr34 = np.asarray(img34, dtype=np.float32)
+        yy, xx = np.mgrid[0:h, 0:w]
+        shade34 = 0.94 - 0.30 * (xx / w) - 0.08 * (yy / h)
+        bgr34 = cv2.cvtColor(np.clip(arr34 * shade34[..., None], 0, 255).astype(np.uint8), cv2.COLOR_RGB2BGR)
+        ok, buf34 = cv2.imencode(".jpg", bgr34, [cv2.IMWRITE_JPEG_QUALITY, 75])
+        self.assertTrue(ok)
+        jpg34 = cv2.imdecode(buf34, cv2.IMREAD_COLOR)
+
+        rows34 = _detect_waveform_row_baselines(jpg34, float(px_mm))
+        self.assertGreaterEqual(len(rows34), 3)
+        spans34 = _ocr_label_columns(jpg34, layout_rows=rows34[:3])
+        hits34 = _explicit_lead_hits(spans34, w, h)
+        layout34, _, explicit34, inferred34, _ = _assign_layout_regions(
+            hits34, (), w, h, float(px_mm), 25.0, waveform_baselines=rows34[:3]
+        )
+        self.assertEqual(layout34, "3x4")
+        self.assertEqual(set(explicit34), set(MODEL_LEADS))
+        self.assertEqual(len(inferred34), 0)
+
+        # Case 2: 6x2 shadowed sheet where V4 and V5 labels are missing; missing leads must not be inferred.
+        w6, h6 = 1600, 1280
+        img62 = Image.new("RGB", (w6, h6), (249, 240, 234))
+        d62 = ImageDraw.Draw(img62)
+        for x in range(40, w6 - 40, px_mm):
+            is_maj = ((x - 40) % (5 * px_mm)) == 0
+            d62.line([(x, 70), (x, h6 - 70)], fill=(210, 130, 136) if is_maj else (240, 200, 204), width=2 if is_maj else 1)
+        for y in range(70, h6 - 70, px_mm):
+            is_maj = ((y - 70) % (5 * px_mm)) == 0
+            d62.line([(40, y), (w6 - 40, y)], fill=(210, 130, 136) if is_maj else (240, 200, 204), width=2 if is_maj else 1)
+        hdr_font = _load_font(22)
+        d62.text((80, 30), "25 mm/s   10 mm/mV", font=hdr_font, fill=(25, 25, 25))
+        limb_62 = ("Lead I", "Lead II", "Lead III", "aVR", "aVL", "aVF")
+        chest_62 = ("V1", "V2", "V3", "", "", "V6")
+        for r_idx in range(6):
+            by = 190 + r_idx * 175
+            d62.line([(65, by), (78, by), (78, by - 40), (98, by - 40), (98, by), (112, by)], fill=(18, 18, 18), width=2)
+            d62.text((120, by - 42), limb_62[r_idx], font=lbl_font, fill=(35, 35, 35))
+            xs_l = np.arange(182, 740)
+            ys_l = by - np.round(_ecg_wave((xs_l - 182) * 1.1, 28.0)).astype(int)
+            d62.line(list(zip(xs_l.tolist(), ys_l.tolist())), fill=(20, 20, 20), width=2)
+            if chest_62[r_idx]:
+                d62.text((790, by - 42), chest_62[r_idx], font=lbl_font, fill=(35, 35, 35))
+            xs_r = np.arange(830, 1480)
+            ys_r = by - np.round(_ecg_wave((xs_r - 830) * 1.1, 28.0)).astype(int)
+            d62.line(list(zip(xs_r.tolist(), ys_r.tolist())), fill=(20, 20, 20), width=2)
+
+        arr62 = np.asarray(img62, dtype=np.float32)
+        yy6, xx6 = np.mgrid[0:h6, 0:w6]
+        shade62 = 0.94 - 0.28 * (xx6 / w6)
+        bgr62 = cv2.cvtColor(np.clip(arr62 * shade62[..., None], 0, 255).astype(np.uint8), cv2.COLOR_RGB2BGR)
+        ok, buf62 = cv2.imencode(".jpg", bgr62, [cv2.IMWRITE_JPEG_QUALITY, 75])
+        self.assertTrue(ok)
+        doc62 = load_ecg_image_document(buf62.tobytes(), "missing_v4_v5_6x2.jpg")
+        proc62 = process_ecg_image_page(doc62.pages[0], manual_rotation_degrees=0)
+
+        self.assertIn("6x2", proc62.inspection.detected_layout)
+        for present in ("I", "II", "III", "AVR", "AVL", "AVF", "V1", "V2", "V3", "V6"):
+            self.assertIn(present, proc62.inspection.explicit_leads)
+        self.assertNotIn("V4", proc62.inspection.explicit_leads)
+        self.assertNotIn("V4", proc62.inspection.inferred_leads)
+        self.assertNotIn("V5", proc62.inspection.explicit_leads)
+        self.assertNotIn("V5", proc62.inspection.inferred_leads)
+        self.assertIsNone(proc62.reconstruction.signal)
+
+    def test_tiny_unreadable_standalone_roman_labels_stay_unconfirmed(self) -> None:
+        from ui.ecg_image_processing import (
+            _assign_layout_regions,
+            _detect_waveform_row_baselines,
+            _explicit_lead_hits,
+            _ocr_label_columns,
+        )
+
+        # Tiny bare I/II/III glyphs on a pink grid must remain unconfirmed (no positional inference).
+        w, h, px_mm = 1800, 1200, 4
+        img = Image.new("RGB", (w, h), (249, 240, 234))
+        draw = ImageDraw.Draw(img)
+        for x in range(40, w - 40, px_mm):
+            is_maj = ((x - 40) % (5 * px_mm)) == 0
+            draw.line(
+                [(x, 80), (x, h - 80)],
+                fill=(210, 130, 136) if is_maj else (240, 200, 204),
+                width=2 if is_maj else 1,
+            )
+        for y in range(80, h - 80, px_mm):
+            is_maj = ((y - 80) % (5 * px_mm)) == 0
+            draw.line(
+                [(40, y), (w - 40, y)],
+                fill=(210, 130, 136) if is_maj else (240, 200, 204),
+                width=2 if is_maj else 1,
+            )
+        lbl_font = _load_font(17)
+        for r_idx, text in enumerate(("I", "II", "III")):
+            by = 280 + r_idx * 270
+            draw.text((120, by - 36), text, font=lbl_font, fill=(38, 38, 38))
+            xs = np.arange(124, 496)
+            ys = by - np.round(_ecg_wave((xs - 124) * 1.1, 28.0)).astype(int)
+            draw.line(list(zip(xs.tolist(), ys.tolist())), fill=(20, 20, 20), width=2)
+
+        bgr = cv2.cvtColor(np.asarray(img, dtype=np.uint8), cv2.COLOR_RGB2BGR)
+        rows = _detect_waveform_row_baselines(bgr, float(px_mm))
+        self.assertEqual(len(rows), 3)
+        spans = _ocr_label_columns(bgr, layout_rows=rows)
+        hits = _explicit_lead_hits(spans, w, h)
+        layout, regions, explicit, inferred, _ = _assign_layout_regions(
+            hits, (), w, h, float(px_mm), 25.0, waveform_baselines=rows
+        )
+
+        self.assertEqual(layout, "unconfirmed")
+        self.assertEqual(explicit, {})
+        self.assertEqual(inferred, {})
+        self.assertEqual(regions, [])
+
+        # Common PP-OCR misreads of vertical Roman numerals must also stay rejected.
+        misread_spans = [
+            OCRSpan("一", 0.95, (120.0, 240.0, 150.0, 260.0), source="label-column-limb"),
+            OCRSpan("=", 0.95, (120.0, 510.0, 150.0, 530.0), source="label-column-limb"),
+            OCRSpan("川", 0.95, (120.0, 780.0, 150.0, 800.0), source="label-column-limb"),
+            OCRSpan("三", 0.95, (120.0, 780.0, 150.0, 800.0), source="label-column-limb"),
+        ]
+        self.assertEqual(_explicit_lead_hits(misread_spans, w, h), [])
+
 
 if __name__ == "__main__":
     unittest.main()

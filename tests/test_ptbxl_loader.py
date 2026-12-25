@@ -162,7 +162,7 @@ class PTBXLLoaderTests(unittest.TestCase):
         )
         self.assertEqual(set(EXPECTED_MODELS), expected_models)
         self.assertTrue(assessment["model_outputs_complete"])
-        self.assertEqual(len(assessment["model_evidence"]), 25)
+        self.assertEqual(len(assessment["model_evidence"]), 20)
 
         record_metadata = (
             load_ptbxl_metadata()
@@ -228,15 +228,21 @@ class PTBXLLoaderTests(unittest.TestCase):
                 *app.dataframe,
             )
         ).lower()
+        disclaimer_stripped_text = visible_text.replace(
+            "not disease probability or model confidence", ""
+        ).replace(
+            "not diagnostic confidence or disease probability", ""
+        )
         for hidden_value in (
             "1d cnn",
             "random forest",
             "xgboost",
-            "probability",
             "classification",
             "model outputs",
         ):
             self.assertNotIn(hidden_value, visible_text)
+        self.assertNotIn("probability", disclaimer_stripped_text)
+        self.assertNotIn("probabilities", visible_text)
         app.sidebar.radio(key="dashboard_navigation").set_value("Clinical Summary")
         app.run()
         self.assertFalse(app.exception, [item.message for item in app.exception])

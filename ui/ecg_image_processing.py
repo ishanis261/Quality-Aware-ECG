@@ -144,11 +144,11 @@ _LAYOUT_3X4_COLS = (
     ("V4", "V5", "V6"),
 )
 _SPEED_PATTERN = re.compile(
-    r"(\d{1,3}(?:\.\d+)?)\s*m\s*m\s*/\s*(?:s|sec(?:ond)?s?)(?![a-z])",
+    r"(\d{1,3}(?:\.\d+)?)\s*m\s*m(?:\s*[/\\|:!lI]\s*|\s+(?:per|1)\s+|\s+)(?:s|sec(?:ond)?s?)(?![a-z])",
     re.IGNORECASE,
 )
 _GAIN_PATTERN = re.compile(
-    r"(\d{1,3}(?:\.\d+)?)\s*m\s*m\s*/\s*1?\s*m\s*v(?![a-z])",
+    r"(\d{1,3}(?:\.\d+)?)\s*m\s*m(?:\s*[/\\|:!lI1]\s*1?|\s+(?:per\s+)?1?\s*)\s*m\s*v(?![a-z])",
     re.IGNORECASE,
 )
 _PRINTED_MEASUREMENT_PATTERNS = {
@@ -955,8 +955,9 @@ def _grid_strength_map(image: np.ndarray) -> np.ndarray:
     pink_scaled = pink_resp * 2.8
 
     # Preserve full-resolution green/luminance grid lines even under JPEG 4:2:0 chroma subsampling,
-    # while masking out dark black ECG waveforms & text headers.
+    # while masking out dark neutral ECG waveforms, printed text, and anti-aliased halos.
     has_pink_grid = float(np.percentile(pink_resp, 98.5)) >= 3.5 and float(np.mean(pink_resp > 1.2)) >= 0.03
+    k3 = np.ones((3, 3), dtype=np.uint8)
     if has_pink_grid:
         k5 = np.ones((5, 5), dtype=np.uint8)
         green = bgr_f[..., 1]
@@ -965,15 +966,26 @@ def _grid_strength_map(image: np.ndarray) -> np.ndarray:
         red = bgr_f[..., 2]
         bg_red_ch = cv2.GaussianBlur(cv2.dilate(red, k5), (0, 0), sigmaX=sigma, sigmaY=sigma)
         dark_red = np.clip(bg_red_ch - red, 0.0, 255.0)
-        non_black = (dark_red <= 58.0) | (dark_green <= 58.0)
+        red_drop_rel = dark_red / np.maximum(bg_red_ch, 40.0)
+        green_drop_rel = dark_green / np.maximum(bg_green, 40.0)
+        neutral_ink_core = (
+            ((dark_red > 50.0) & (dark_green > 50.0) & ((red - green) <= 14.0))
+            | ((red_drop_rel > 0.40) & (green_drop_rel > 0.40) & ((red - green) <= 18.0))
+        )
+        neutral_ink_halo = (
+            (cv2.dilate(neutral_ink_core.astype(np.uint8), k3) > 0)
+            & (dark_red >= 24.0)
+            & (dark_green >= 24.0)
+            & ((red - green) <= 14.0)
+        )
+        ink_mask = neutral_ink_core | neutral_ink_halo
         lum_rel = np.clip(dark_green / np.maximum(bg_green, 28.0) * 240.0, 0.0, 255.0)
-        lum_grid = np.where(non_black, np.maximum(dark_green, lum_rel * np.clip((dark_green - 1.0) / 3.0, 0.0, 1.0)), 0.0)
-        combined = np.maximum(pink_scaled * 0.25, lum_grid)
+        lum_grid = np.where(~ink_mask, np.maximum(dark_green, lum_rel * np.clip((dark_green - 1.0) / 3.0, 0.0, 1.0)), 0.0)
+        pink_masked = np.where(~neutral_ink_core, pink_scaled * 0.25, 0.0)
+        combined = np.maximum(pink_masked, lum_grid)
     else:
-        # Attenuate heavy non-grid ink strokes (> 48 raw contrast) in grayscale/cool thermal prints.
-        trace_suppress = dark_raw <= 52.0
-        combined = np.where(trace_suppress, dark_resp, 0.0)
-        # Also include green/blue/cyan thermal grid chroma contrast relative to red channel.
+        # Include green/blue/cyan thermal grid chroma contrast relative to red channel first
+        # so dark-ink suppression never removes genuine chromatic cool-grid strokes.
         cool_dom = np.clip(
             0.5 * bgr_f[..., 1] + 0.5 * bgr_f[..., 0] - bgr_f[..., 2],
             0.0,
@@ -981,7 +993,22 @@ def _grid_strength_map(image: np.ndarray) -> np.ndarray:
         )
         bg_cool = cv2.GaussianBlur(cool_dom, (0, 0), sigmaX=sigma, sigmaY=sigma)
         cool_resp = np.clip(cool_dom - bg_cool, 0.0, 255.0)
-        combined = np.maximum(combined, cool_resp * 2.6)
+        dark_rel_frac = dark_raw / np.maximum(bg_gray, 40.0)
+        non_cool = cool_resp < 8.0
+        heavy_ink = (
+            ((dark_raw > 62.0) | ((dark_raw > 38.0) & (dark_rel_frac > 0.42)))
+            & non_cool
+        )
+        ink_halo = (
+            (cv2.dilate(heavy_ink.astype(np.uint8), k3) > 0)
+            & (dark_raw > 28.0)
+            & non_cool
+        )
+        # Attenuate heavy non-grid ink strokes and halos in grayscale/cool thermal prints.
+        trace_suppress = (dark_raw <= 52.0) & (dark_rel_frac <= 0.36) & (~heavy_ink) & (~ink_halo)
+        combined = np.where(trace_suppress, dark_resp, 0.0)
+        cool_masked = np.where((~heavy_ink) & (~ink_halo), cool_resp * 2.6, 0.0)
+        combined = np.maximum(combined, cool_masked)
 
     active = combined[combined > 3.0]
     if active.size:
@@ -1235,6 +1262,46 @@ def _normalize_ink_for_ocr(crop: np.ndarray) -> np.ndarray:
     return cv2.copyMakeBorder(
         normalized, 16, 16, 16, 16, cv2.BORDER_CONSTANT, value=255
     )
+
+
+def _crop_has_ocr_ink(crop: np.ndarray, *, pixels_per_mm: float | None = None) -> bool:
+    """Return True only when a crop contains enough non-grid dark ink to justify OCR."""
+    if crop.size == 0 or min(crop.shape[:2]) < 8:
+        return False
+    max_ch = np.max(crop, axis=2).astype(np.float32)
+    k = (
+        max(9, int(round(pixels_per_mm * 2.5)) | 1)
+        if pixels_per_mm is not None
+        else max(9, int(round(min(max_ch.shape[:2]) * 0.03)) | 1)
+    )
+    k = min(k, max(3, (min(max_ch.shape[:2]) // 2) | 1))
+    if k % 2 == 0:
+        k = max(3, k - 1)
+    bg_max = cv2.morphologyEx(
+        max_ch.astype(np.uint8), cv2.MORPH_CLOSE, np.ones((k, k), dtype=np.uint8)
+    ).astype(np.float32)
+    bgr_i = crop.astype(np.int16)
+    is_pink = ((bgr_i[..., 2] - bgr_i[..., 1]) >= 12) & (max_ch >= bg_max * 0.58)
+    contrast = _ink_contrast(crop, pixels_per_mm)
+    ink_pixels = int(np.count_nonzero((contrast >= 36) & (~is_pink)))
+    return ink_pixels >= max(12, int(crop.shape[0] * crop.shape[1] * 0.0003))
+
+
+def _contrast_normalize_for_ocr(crop: np.ndarray) -> np.ndarray:
+    """Stretch normalized ink contrast without diluting thresholding with border padding."""
+    ink = np.max(crop, axis=2)
+    sigma = max(12.0, min(ink.shape[:2]) * 0.18)
+    bg = cv2.GaussianBlur(ink, (0, 0), sigmaX=sigma, sigmaY=sigma)
+    normalized = cv2.divide(ink, np.maximum(bg, 1), scale=240)
+    clahe = cv2.createCLAHE(clipLimit=2.2, tileGridSize=(8, 8))
+    local = clahe.apply(normalized)
+    lo = float(np.percentile(local, 2))
+    hi = float(np.percentile(local, 94))
+    if hi - lo >= 12.0:
+        stretched = np.clip((local.astype(np.float32) - lo) / (hi - lo) * 255.0, 0.0, 255.0).astype(np.uint8)
+    else:
+        stretched = local
+    return stretched
 
 
 def _pulse_iou(a: PulseDetection, b: PulseDetection) -> float:
@@ -1491,9 +1558,14 @@ def _normalize_lead_token(
     allow_label_zone_aliases: bool = False,
     allow_pulse_i_alias: bool = False,
 ) -> str | None:
-    compact = re.sub(r"[^A-Za-z0-9]", "", text).lower()
+    # Reject decimal numeric tokens (e.g. '1.1', '1.1.') before stripping punctuation.
+    if re.search(r"\d\.\d", text):
+        return None
+    pipe_compact = re.sub(r"[^A-Za-z0-9|!]", "", text).lower()
+    has_pipe = "|" in pipe_compact or "!" in pipe_compact
+    compact = pipe_compact.replace("|", "").replace("!", "")
     has_lead_prefix = compact.startswith("lead")
-    if has_lead_prefix:
+    if has_lead_prefix and not has_pipe:
         compact = compact[4:]
         roman_ocr_aliases = {
             "l": "I",
@@ -1513,11 +1585,11 @@ def _normalize_lead_token(
         }
         if compact in roman_ocr_aliases:
             return roman_ocr_aliases[compact]
-    if compact in _LEAD_CANONICAL:
+    if not has_pipe and compact in _LEAD_CANONICAL:
         return _LEAD_CANONICAL[compact]
-    if compact in {"vi", "v|"}:
+    if pipe_compact in {"vi", "v|"}:
         return "V1"
-    if compact in {"v2", "v3", "v4", "v5", "v6"}:
+    if not has_pipe and compact in {"v2", "v3", "v4", "v5", "v6"}:
         return compact.upper()
     if allow_label_zone_aliases:
         zone_aliases = {
@@ -1535,9 +1607,29 @@ def _normalize_lead_token(
             "111": "III",
             "av1": "AVL",
         }
-        if compact in zone_aliases:
+        pipe_zone_aliases = {
+            "i|": "II",
+            "|i": "II",
+            "||": "II",
+            "ii|": "III",
+            "|ii": "III",
+            "i|i": "III",
+            "||i": "III",
+            "i||": "III",
+            "|||": "III",
+            "av|": "AVL",
+            "leadav|": "AVL",
+            "leadi!i": "III",
+            "leadii!": "III",
+            "lead!ii": "III",
+            "leadi!": "II",
+            "lead!i": "II",
+        }
+        if not has_pipe and compact in zone_aliases:
             return zone_aliases[compact]
-    if allow_pulse_i_alias and compact in {"l", "1"}:
+        if pipe_compact in pipe_zone_aliases:
+            return pipe_zone_aliases[pipe_compact]
+    if allow_pulse_i_alias and not has_pipe and compact in {"l", "1"}:
         return "I"
     return None
 
@@ -1547,7 +1639,7 @@ def _split_ocr_span(span: OCRSpan) -> list[OCRSpan]:
     raw = span.text.strip()
     if not raw or _normalize_lead_token(raw) is not None:
         return [span]
-    parts = [match for match in re.finditer(r"[^\s/|,;]+", raw)]
+    parts = [match for match in re.finditer(r"[^\s/,;]+", raw)]
     if len(parts) <= 1:
         return [span]
     # Keep paired "Lead <token>" intact.
@@ -1581,19 +1673,23 @@ def _split_ocr_span(span: OCRSpan) -> list[OCRSpan]:
 
 
 def _merge_same_line_spans(spans: Sequence[OCRSpan]) -> list[OCRSpan]:
-    """Merge horizontally adjacent OCR spans (e.g. '25' + 'mm/s') keeping min confidence."""
+    """Merge horizontally adjacent OCR spans (e.g. '25' + 'mm' + '/s') keeping min confidence."""
     ordered = sorted(spans, key=lambda s: ((s.box[1] + s.box[3]) / 2.0, s.box[0]))
     merged: list[OCRSpan] = list(spans)
     for i, a in enumerate(ordered):
         ah = max(8.0, a.box[3] - a.box[1])
         acy = (a.box[1] + a.box[3]) / 2.0
+        # Track 2-token and 3-token horizontal runs on the same baseline so split
+        # calibration strings such as '25' + 'mm' + '/s' remain linked to OCR spans.
+        chain: list[OCRSpan] = [a]
+        prev = a
         for b in ordered[i + 1 : i + 12]:
             bh = max(8.0, b.box[3] - b.box[1])
             bcy = (b.box[1] + b.box[3]) / 2.0
             if abs(acy - bcy) > max(8.0, 0.55 * min(ah, bh)):
                 continue
-            gap = b.box[0] - a.box[2]
-            if -6.0 <= gap <= max(26.0, 2.8 * max(ah, bh)):
+            gap_pair = b.box[0] - a.box[2]
+            if -6.0 <= gap_pair <= max(26.0, 2.8 * max(ah, bh)):
                 merged.append(
                     OCRSpan(
                         text=f"{a.text.strip()} {b.text.strip()}",
@@ -1607,6 +1703,25 @@ def _merge_same_line_spans(spans: Sequence[OCRSpan]) -> list[OCRSpan]:
                         source=a.source,
                     )
                 )
+            gap_prev = b.box[0] - prev.box[2]
+            prev_h = max(8.0, prev.box[3] - prev.box[1])
+            if -6.0 <= gap_prev <= max(26.0, 2.8 * max(prev_h, bh)) and len(chain) < 4:
+                chain.append(b)
+                prev = b
+                if len(chain) >= 3:
+                    merged.append(
+                        OCRSpan(
+                            text=" ".join(tok.text.strip() for tok in chain),
+                            confidence=float(min(tok.confidence for tok in chain)),
+                            box=(
+                                min(tok.box[0] for tok in chain),
+                                min(tok.box[1] for tok in chain),
+                                max(tok.box[2] for tok in chain),
+                                max(tok.box[3] for tok in chain),
+                            ),
+                            source=a.source,
+                        )
+                    )
     return merged
 
 
@@ -1656,7 +1771,8 @@ def _explicit_lead_hits(
         source = span.source
         if lead is not None and _normalize_lead_token(span.text) is None:
             has_lead_prefix = re.sub(r"[^A-Za-z0-9]", "", span.text).lower().startswith("lead")
-            confidence = min(confidence, 0.78 if has_lead_prefix else 0.72)
+            # Keep bare unprefixed OCR aliases below the 0.72 explicit-confirmation gate.
+            confidence = min(confidence, 0.78 if has_lead_prefix else 0.71)
         if (
             lead is None
             and span.source in {"label-column-limb", "label-column-0"}
@@ -1670,38 +1786,74 @@ def _explicit_lead_hits(
     return hits
 
 
+def _has_confident_calibration_spans(spans: Sequence[OCRSpan], min_conf: float = 0.80) -> bool:
+    speed_confs = [s.confidence for s in spans if _SPEED_PATTERN.search(s.text)]
+    gain_confs = [s.confidence for s in spans if _GAIN_PATTERN.search(s.text)]
+    return bool(speed_confs and gain_confs and max(speed_confs) >= min_conf and max(gain_confs) >= min_conf)
+
+
 def _ocr_metadata_bands(image: np.ndarray) -> list[OCRSpan]:
-    """Run tiled illumination-normalized OCR on header and footer calibration strips."""
+    """Run tiled illumination-normalized, contrast-normalized, and Otsu OCR on header/middle/footer strips."""
     height, width = image.shape[:2]
     if min(height, width) < 120:
         return []
     pad = 16
-    bands = (
-        ("metadata-header", 0, int(height * 0.22)),
-        ("metadata-footer", int(height * 0.68), height),
+    primary_bands = (
+        ("metadata-header", 0, int(height * 0.24)),
+        ("metadata-footer", int(height * 0.72), height),
+    )
+    middle_bands = (
+        ("metadata-middle-lower", int(height * 0.46), int(height * 0.76)),
+        ("metadata-middle-upper", int(height * 0.20), int(height * 0.50)),
     )
     spans: list[OCRSpan] = []
-    max_tile_w = 1540
-    tile_step = 1200
-    for source, y0, y1 in bands:
+    max_tile_w = 1100
+    tile_step = 880
+    ink_tile_cache: dict[tuple[str, int], bool] = {}
+
+    def _run_band(source: str, y0: int, y1: int, *, mode: str) -> list[OCRSpan]:
         crop = image[y0:y1, :]
         if crop.size == 0:
-            continue
+            return []
         x_starts = list(range(0, max(1, width - tile_step + 1), tile_step)) if width > max_tile_w else [0]
         if x_starts[-1] + max_tile_w < width:
             x_starts.append(max(0, width - max_tile_w))
-        band_merged: list[OCRSpan] = []
+        band_out: list[OCRSpan] = []
         for x0 in x_starts:
+            key = (source, x0)
             x1 = min(width, x0 + max_tile_w) if width > max_tile_w else width
             tile = crop[:, x0:x1]
-            norm = _normalize_ink_for_ocr(tile)
-            scale = min(1.8, max(1.15, 320.0 / float(max(tile.shape[0], 1))))
-            scale = min(scale, 1150.0 / float(max(norm.shape[:2])))
+            has_ink = ink_tile_cache.get(key)
+            if has_ink is None:
+                has_ink = _crop_has_ocr_ink(tile)
+                ink_tile_cache[key] = has_ink
+            if not has_ink:
+                continue
+            if mode == "primary":
+                prepared = _normalize_ink_for_ocr(tile)
+                target_h = 400.0
+                max_scaled = 2100.0
+                max_scale = 2.2
+            elif mode == "contrast":
+                inner = _contrast_normalize_for_ocr(tile)
+                prepared = cv2.copyMakeBorder(inner, pad, pad, pad, pad, cv2.BORDER_CONSTANT, value=255)
+                target_h = 460.0
+                max_scaled = 2100.0
+                max_scale = 2.2
+            else:
+                inner = _contrast_normalize_for_ocr(tile)
+                otsu_inner = cv2.threshold(inner, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)[1]
+                prepared = cv2.copyMakeBorder(otsu_inner, pad, pad, pad, pad, cv2.BORDER_CONSTANT, value=255)
+                target_h = 460.0
+                max_scaled = 2100.0
+                max_scale = 2.2
+            scale = min(max_scale, max(1.30, target_h / float(max(tile.shape[0], 1))))
+            scale = min(scale, max_scaled / float(max(prepared.shape[:2])))
             scale = max(1.0, scale)
             resized = (
-                cv2.resize(norm, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
+                cv2.resize(prepared, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
                 if scale > 1.05
-                else norm
+                else prepared
             )
             raw_spans = _parse_ocr(
                 _ocr_engine()(resized, use_cls=False),
@@ -1709,30 +1861,24 @@ def _ocr_metadata_bands(image: np.ndarray) -> list[OCRSpan]:
                 scale=scale if scale > 1.05 else 1.0,
                 offset=(x0 - pad, y0 - pad),
             )
-            band_merged.extend(_merge_same_line_spans(raw_spans))
-        band_txt = " ".join(s.text for s in band_merged)
-        if not (_SPEED_PATTERN.search(band_txt) and _GAIN_PATTERN.search(band_txt)):
-            for x0 in x_starts:
-                x1 = min(width, x0 + max_tile_w) if width > max_tile_w else width
-                tile = crop[:, x0:x1]
-                norm = _normalize_ink_for_ocr(tile)
-                otsu = cv2.threshold(norm, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)[1]
-                otsu_scale = min(2.0, max(1.25, 360.0 / float(max(tile.shape[0], 1))))
-                otsu_scale = min(otsu_scale, 1250.0 / float(max(norm.shape[:2])))
-                otsu_scale = max(1.0, otsu_scale)
-                otsu_img = (
-                    cv2.resize(otsu, None, fx=otsu_scale, fy=otsu_scale, interpolation=cv2.INTER_CUBIC)
-                    if otsu_scale > 1.05
-                    else otsu
-                )
-                extra = _parse_ocr(
-                    _ocr_engine()(otsu_img, use_cls=False),
-                    source=source,
-                    scale=otsu_scale if otsu_scale > 1.05 else 1.0,
-                    offset=(x0 - pad, y0 - pad),
-                )
-                band_merged.extend(_merge_same_line_spans(extra))
-        spans.extend(band_merged)
+            band_out.extend(_merge_same_line_spans(raw_spans))
+        return band_out
+
+    for source, y0, y1 in primary_bands:
+        spans.extend(_run_band(source, y0, y1, mode="primary"))
+    if _has_confident_calibration_spans(spans):
+        return spans
+
+    for source, y0, y1 in middle_bands:
+        spans.extend(_run_band(source, y0, y1, mode="primary"))
+        if _has_confident_calibration_spans(spans):
+            return spans
+
+    for mode in ("contrast", "otsu"):
+        for source, y0, y1 in (*primary_bands, *middle_bands):
+            spans.extend(_run_band(source, y0, y1, mode=mode))
+            if _has_confident_calibration_spans(spans):
+                return spans
     return spans
 
 
@@ -1810,17 +1956,26 @@ def _ocr_label_columns(
         cy1: int,
         *,
         use_otsu: bool = False,
+        mode: str | None = None,
         scale_override: float | None = None,
     ) -> list[OCRSpan]:
         if x1 <= x0 or cy1 <= cy0:
             return []
         crop = image[cy0:cy1, x0:x1]
-        if crop.size == 0:
+        if crop.size == 0 or not _crop_has_ocr_ink(crop):
             return []
-        norm = _normalize_ink_for_ocr(crop)
-        if use_otsu:
-            norm = cv2.threshold(norm, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)[1]
-        target_scale = scale_override or (2.0 if min(crop.shape[:2]) < 260 else 1.35)
+        effective_mode = mode or ("otsu" if use_otsu else "norm")
+        if effective_mode == "contrast":
+            inner = _contrast_normalize_for_ocr(crop)
+            norm = cv2.copyMakeBorder(inner, pad, pad, pad, pad, cv2.BORDER_CONSTANT, value=255)
+        elif effective_mode == "otsu":
+            inner = _contrast_normalize_for_ocr(crop)
+            otsu_inner = cv2.threshold(inner, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)[1]
+            norm = cv2.copyMakeBorder(otsu_inner, pad, pad, pad, pad, cv2.BORDER_CONSTANT, value=255)
+        else:
+            norm = _normalize_ink_for_ocr(crop)
+        default_scale = 2.6 if min(crop.shape[:2]) < 220 else (1.8 if min(crop.shape[:2]) < 420 else 1.45)
+        target_scale = scale_override or default_scale
         target_scale = min(target_scale, 2800.0 / float(max(norm.shape[:2])))
         target_scale = max(1.0, target_scale)
         enlarged = (
@@ -1836,6 +1991,12 @@ def _ocr_label_columns(
         )
         return _recognized_lead_spans(raw_spans, allow_aliases=True)
 
+    candidate_rows = sorted(
+        {float(b) for b in layout_rows}
+        if layout_rows
+        else {float(p.baseline_y) for p in calibration_rows}
+    )
+    retried_bands: list[tuple[int, int, int, int]] = []
     for source, x0, x1, cy0, cy1 in columns:
         col_spans = _scan_crop(source, x0, x1, cy0, cy1)
         unique_col_leads = {
@@ -1845,12 +2006,12 @@ def _ocr_label_columns(
         expected_per_col = 3 if len(columns) >= 4 else 6
         if (
             len(unique_col_leads) < expected_per_col
-            and (cy1 - cy0) >= 900
-            and (calibration_rows or col_spans)
+            and (cy1 - cy0) >= 720
+            and not candidate_rows
         ):
             # Tile tall columns into overlapping vertical windows so RapidOCR DBNet does not downscale small labels.
-            tile_h = max(480, min(680, (cy1 - cy0) // 2 + 80))
-            step = max(320, tile_h - 110)
+            tile_h = max(420, min(620, (cy1 - cy0) // 2 + 80))
+            step = max(280, tile_h - 110)
             wy = cy0
             while wy < cy1:
                 wy_end = min(cy1, wy + tile_h)
@@ -1873,51 +2034,52 @@ def _ocr_label_columns(
                     if in_row
                     else None
                 )
-                if row_lead is not None and row_lead not in seen_leads:
+                if row_lead is not None and in_row[0].confidence >= 0.72 and row_lead not in seen_leads:
                     seen_leads.add(row_lead)
                     continue
-                row_crop = image[row_y0:row_y1, x0:x1]
-                if row_crop.size == 0:
+                if not _crop_has_ocr_ink(image[row_y0:row_y1, x0:x1]):
+                    retried_bands.append((x0, x1, row_y0, row_y1))
                     continue
-                row_norm = _normalize_ink_for_ocr(row_crop)
-                row_up = cv2.resize(
-                    row_norm, None, fx=3.0, fy=3.0, interpolation=cv2.INTER_CUBIC
-                )
-                row_spans = _recognized_lead_spans(
-                    _parse_ocr(
-                        _ocr_engine()(row_up, use_cls=False),
-                        source=source,
-                        scale=3.0,
-                        offset=(x0 - pad, row_y0 - pad),
-                    ),
-                    allow_aliases=True,
-                )
-                if not row_spans:
-                    otsu = cv2.threshold(
-                        row_norm, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU
-                    )[1]
-                    otsu_up = cv2.resize(
-                        otsu, None, fx=3.0, fy=3.0, interpolation=cv2.INTER_CUBIC
-                    )
-                    row_spans = _recognized_lead_spans(
-                        _parse_ocr(
-                            _ocr_engine()(otsu_up, use_cls=False),
-                            source=source,
-                            scale=3.0,
-                            offset=(x0 - pad, row_y0 - pad),
-                        ),
-                        allow_aliases=True,
-                    )
+                row_spans = _scan_crop(source, x0, x1, row_y0, row_y1, mode="norm", scale_override=2.2)
+                if not any(
+                    _normalize_lead_token(s.text, allow_label_zone_aliases=True) is not None and s.confidence >= 0.72
+                    for s in row_spans
+                ):
+                    row_spans.extend(_scan_crop(source, x0, x1, row_y0, row_y1, mode="contrast", scale_override=2.4))
+                if not any(
+                    _normalize_lead_token(s.text, allow_label_zone_aliases=True) is not None and s.confidence >= 0.72
+                    for s in row_spans
+                ):
+                    row_spans.extend(_scan_crop(source, x0, x1, row_y0, row_y1, mode="otsu", scale_override=2.4))
+                retried_bands.append((x0, x1, row_y0, row_y1))
                 col_spans.extend(row_spans)
         spans.extend(col_spans)
 
-    if len(layout_rows) == 6:
-        row_gaps = np.diff(np.asarray(layout_rows, dtype=float))
-        label_columns = (
-            ("layout-row-limb", 0, int(width * 0.08)),
-            ("layout-row-chest", int(width * 0.48), int(width * 0.58)),
-        )
-        for row_index, baseline in enumerate(layout_rows):
+    # Waveform-baseline-guided per-cell OCR fallback for 3x4 (3-4 rows) and 6x2 (6 rows).
+    all_found = {
+        _normalize_lead_token(s.text, allow_label_zone_aliases=True)
+        for s in spans
+        if s.confidence >= 0.72
+    } - {None}
+    if len(candidate_rows) >= 3 and len(all_found) < 12:
+        row_gaps = np.diff(np.asarray(candidate_rows, dtype=float))
+        default_gap = float(np.median(row_gaps)) if row_gaps.size else height * 0.20
+        if len(candidate_rows) <= 5:
+            fallback_cols: tuple[tuple[str, int, int], ...] = (
+                ("label-column-limb", 0, int(width * 0.24)),
+                ("label-column-q1", int(width * 0.22), int(width * 0.46)),
+                ("label-column-chest", int(width * 0.46), int(width * 0.70)),
+                ("label-column-q3", int(width * 0.69), int(width * 0.94)),
+            )
+        elif len(candidate_rows) <= 7:
+            fallback_cols = (
+                ("label-column-limb", 0, int(width * 0.24)),
+                ("label-column-chest", int(width * 0.46), int(width * 0.70)),
+            )
+        else:
+            fallback_cols = (("label-column-limb", 0, int(width * 0.24)),)
+
+        for row_index, baseline in enumerate(candidate_rows):
             adjacent_gaps = [
                 gap
                 for gap in (
@@ -1926,31 +2088,48 @@ def _ocr_label_columns(
                 )
                 if gap is not None and gap > 0
             ]
-            if not adjacent_gaps:
+            row_gap = min(adjacent_gaps) if adjacent_gaps else default_gap
+            band_above = max(24, int(round(min(row_gap * 0.28, 72.0))))
+            band_margin = max(6, int(round(row_gap * 0.035)))
+            row_y0 = max(0, int(baseline) - band_above)
+            row_y1 = min(height, max(row_y0 + 18, int(baseline) - band_margin))
+            if row_y1 <= row_y0 + 16:
                 continue
-            row_gap = min(adjacent_gaps)
-            row_y0 = max(0, int(baseline - row_gap * 0.38))
-            row_y1 = min(height, int(baseline - row_gap * 0.08))
-            for source, x0, x1 in label_columns:
+            for source, x0, x1 in fallback_cols:
                 already_recognized = any(
                     span.confidence >= 0.72
+                    and _normalize_lead_token(span.text, allow_label_zone_aliases=True) is not None
                     and x0 <= (span.box[0] + span.box[2]) / 2 <= x1
-                    and abs((span.box[1] + span.box[3]) / 2 - baseline)
-                    <= row_gap * 0.55
+                    and row_y0 <= (span.box[1] + span.box[3]) / 2 <= row_y1
                     for span in spans
                 )
                 if already_recognized:
                     continue
-                spans.extend(
-                    _scan_crop(
-                        source,
-                        x0,
-                        x1,
-                        row_y0,
-                        row_y1,
-                        scale_override=4.0,
+                if any(
+                    min(x1, bx1) - max(x0, bx0) >= min(x1 - x0, bx1 - bx0) * 0.6
+                    and min(row_y1, by1) - max(row_y0, by0) >= min(row_y1 - row_y0, by1 - by0) * 0.6
+                    for bx0, bx1, by0, by1 in retried_bands
+                ):
+                    continue
+                if not _crop_has_ocr_ink(image[row_y0:row_y1, x0:x1]):
+                    continue
+                cell_spans = _scan_crop(source, x0, x1, row_y0, row_y1, mode="norm", scale_override=2.0)
+                if not any(
+                    s.confidence >= 0.72 and _normalize_lead_token(s.text, allow_label_zone_aliases=True) is not None
+                    for s in cell_spans
+                ):
+                    cell_spans.extend(
+                        _scan_crop(source, x0, x1, row_y0, row_y1, mode="contrast", scale_override=2.2)
                     )
-                )
+                if not any(
+                    s.confidence >= 0.72 and _normalize_lead_token(s.text, allow_label_zone_aliases=True) is not None
+                    for s in cell_spans
+                ):
+                    cell_spans.extend(
+                        _scan_crop(source, x0, x1, row_y0, row_y1, mode="otsu", scale_override=2.2)
+                    )
+                retried_bands.append((x0, x1, row_y0, row_y1))
+                spans.extend(cell_spans)
     return spans
 
 
@@ -1962,7 +2141,7 @@ def _recognized_lead_spans(
     kept: list[OCRSpan] = []
     for span in spans:
         for sub in _split_ocr_span(span):
-            compact = re.sub(r"[^A-Za-z0-9]", "", sub.text).lower()
+            compact = re.sub(r"[^A-Za-z0-9|]", "", sub.text).lower()
             if (
                 _normalize_lead_token(sub.text, allow_label_zone_aliases=allow_aliases) is not None
                 or compact in {"vl", "vi", "v|"}
@@ -1976,24 +2155,57 @@ def _parse_calibration(
     spans: Sequence[OCRSpan],
     embedded_text: str,
 ) -> tuple[float | None, float | None, float]:
-    speed_matches = list(_SPEED_PATTERN.finditer(text))
-    gain_matches = list(_GAIN_PATTERN.finditer(text))
-    speed = float(speed_matches[0].group(1)) if speed_matches else None
-    gain = float(gain_matches[0].group(1)) if gain_matches else None
-    if speed is None and _SPEED_PATTERN.search(embedded_text):
-        speed = float(_SPEED_PATTERN.search(embedded_text).group(1))
-    if gain is None and _GAIN_PATTERN.search(embedded_text):
-        gain = float(_GAIN_PATTERN.search(embedded_text).group(1))
+    speed_spans = [
+        (float(match.group(1)), float(span.confidence))
+        for span in spans
+        for match in [_SPEED_PATTERN.search(span.text)]
+        if match is not None and float(match.group(1)) > 0.0
+    ]
+    gain_spans = [
+        (float(match.group(1)), float(span.confidence))
+        for span in spans
+        for match in [_GAIN_PATTERN.search(span.text)]
+        if match is not None and float(match.group(1)) > 0.0
+    ]
+    speed_spans.sort(key=lambda item: item[1], reverse=True)
+    gain_spans.sort(key=lambda item: item[1], reverse=True)
+
+    speed_emb_match = _SPEED_PATTERN.search(embedded_text)
+    gain_emb_match = _GAIN_PATTERN.search(embedded_text)
+    speed_emb = float(speed_emb_match.group(1)) if speed_emb_match else None
+    gain_emb = float(gain_emb_match.group(1)) if gain_emb_match else None
+
+    speed: float | None = speed_spans[0][0] if speed_spans else None
+    if speed is None:
+        text_speed = _SPEED_PATTERN.search(text)
+        if text_speed is not None and float(text_speed.group(1)) > 0.0:
+            speed = float(text_speed.group(1))
+    if speed is None and speed_emb is not None and speed_emb > 0.0:
+        speed = speed_emb
+
+    gain: float | None = gain_spans[0][0] if gain_spans else None
+    if gain is None:
+        text_gain = _GAIN_PATTERN.search(text)
+        if text_gain is not None and float(text_gain.group(1)) > 0.0:
+            gain = float(text_gain.group(1))
+    if gain is None and gain_emb is not None and gain_emb > 0.0:
+        gain = gain_emb
+
+    # Require explicit evidence for BOTH paper speed and gain; never infer one from the other.
     if speed is None or gain is None:
         return speed, gain, 0.0
-    if _SPEED_PATTERN.search(embedded_text) and _GAIN_PATTERN.search(embedded_text):
+    if speed_emb is not None and gain_emb is not None:
         return speed, gain, 1.0
-    relevant = [
-        span.confidence
-        for span in spans
-        if _SPEED_PATTERN.search(span.text) or _GAIN_PATTERN.search(span.text)
-    ]
-    return speed, gain, float(max(relevant, default=0.0))
+
+    speed_confs = [conf for val, conf in speed_spans if abs(val - speed) < 1e-6]
+    if speed_emb is not None and abs(speed_emb - speed) < 1e-6:
+        speed_confs.append(1.0)
+    gain_confs = [conf for val, conf in gain_spans if abs(val - gain) < 1e-6]
+    if gain_emb is not None and abs(gain_emb - gain) < 1e-6:
+        gain_confs.append(1.0)
+    if not speed_confs or not gain_confs:
+        return speed, gain, 0.0
+    return speed, gain, float(min(max(speed_confs), max(gain_confs)))
 
 
 def digitize_lead_region(
@@ -2151,13 +2363,28 @@ def _detect_waveform_row_baselines(
 ) -> list[float]:
     """Locate waveform rows, using image-relative windows when scale is unknown."""
     h_img, w_img = image.shape[:2]
-    y0, y1 = int(h_img * 0.10), int(h_img * 0.90)
-    x0, x1 = int(w_img * 0.12), int(w_img * 0.92)
+    y0, y1 = int(h_img * 0.06), int(h_img * 0.94)
+    x0, x1 = int(w_img * 0.08), int(w_img * 0.94)
     if y1 <= y0 + 20 or x1 <= x0 + 40:
         return []
-    contrast = _ink_contrast(image[y0:y1, x0:x1], pixels_per_mm).astype(np.float32)
-    thresh = float(np.clip(np.percentile(contrast, 99) * 0.30, 36.0, 75.0))
-    row_energy = (contrast >= thresh).mean(axis=1)
+    bgr_roi = image[y0:y1, x0:x1]
+    contrast = _ink_contrast(bgr_roi, pixels_per_mm).astype(np.float32)
+    max_ch = np.max(bgr_roi, axis=2).astype(np.float32)
+    k = (
+        max(9, int(round(pixels_per_mm * 2.5)) | 1)
+        if pixels_per_mm is not None
+        else max(9, int(round(min(max_ch.shape[:2]) * 0.007)) | 1)
+    )
+    k = min(k, max(3, (min(max_ch.shape[:2]) // 2) | 1))
+    if k % 2 == 0:
+        k = max(3, k - 1)
+    bg_max = cv2.morphologyEx(
+        max_ch.astype(np.uint8), cv2.MORPH_CLOSE, np.ones((k, k), dtype=np.uint8)
+    ).astype(np.float32)
+    bgr_i = bgr_roi.astype(np.int16)
+    is_pink = ((bgr_i[..., 2] - bgr_i[..., 1]) >= 12) & (max_ch >= bg_max * 0.58)
+    thresh = float(np.clip(np.percentile(contrast, 99) * 0.36, 48.0, 85.0))
+    row_energy = ((contrast >= thresh) & (~is_pink)).mean(axis=1)
     if pixels_per_mm is None:
         # These are pixel-space grouping windows only. They do not establish paper scale.
         smooth_w = max(5, int(round(h_img * 0.008)) | 1)
@@ -2167,7 +2394,7 @@ def _detect_waveform_row_baselines(
         min_sep = max(12, int(round(pixels_per_mm * 10.0)))
     kernel = np.ones(smooth_w, dtype=np.float32) / float(smooth_w)
     smoothed = np.convolve(row_energy, kernel, mode="same")
-    floor = max(0.015, float(np.max(smoothed)) * 0.22)
+    floor = max(0.025, float(np.max(smoothed)) * 0.24)
     peaks: list[int] = []
     for idx in range(1, len(smoothed) - 1):
         if smoothed[idx] >= floor and smoothed[idx] >= smoothed[idx - 1] and smoothed[idx] >= smoothed[idx + 1]:
@@ -2298,6 +2525,22 @@ def _assign_layout_regions(
         and r_idx < len(_LAYOUT_3X4_COLS[c_idx])
         and _LAYOUT_3X4_COLS[c_idx][r_idx] == lead
     )
+    col2_map_hits: dict[tuple[int, int], tuple[str, float]] = {}
+    for lead, conf, box, _ in explicit_hits:
+        row = _nearest_row((box[1] + box[3]) / 2)
+        if row is None or row >= 6:
+            continue
+        cx = (box[0] + box[2]) / 2
+        col = min(1, max(0, int(cx / (image_width / 2.0))))
+        if (row, col) not in col2_map_hits or conf > col2_map_hits[(row, col)][1]:
+            col2_map_hits[(row, col)] = (lead, conf)
+    matched_6x2 = sum(
+        1
+        for (r_idx, c_idx), (lead, _) in col2_map_hits.items()
+        if c_idx < 2
+        and r_idx < 6
+        and (_LIMB_LEADS, _CHEST_LEADS)[c_idx][r_idx] == lead
+    )
     has_four_col_evidence = any(col in (1, 3) for _, col in col4_hits)
     col2_hits = {
         min(1, max(0, int(((box[0] + box[2]) / 2) / (image_width / 2.0))))
@@ -2322,7 +2565,7 @@ def _assign_layout_regions(
         col_count = 1
     elif (
         (len(row_anchors) in (3, 4, 5) and (has_four_col_evidence or len({col for _, col in col4_hits}) >= 3))
-        or (len(row_anchors) == 6 and has_four_col_evidence and matched_3x4 >= 5)
+        or (len(row_anchors) == 6 and has_four_col_evidence and matched_3x4 >= 5 and matched_3x4 > matched_6x2)
         or (not use_pulses and len({col for _, col in col4_hits}) >= 3 and len(row_anchors) >= 3)
     ):
         main_anchors = row_anchors[:3]
@@ -2953,22 +3196,32 @@ def analyze_ecg_image(
         if grid.pixels_per_mm is None and not pulses
         else []
     )
+    ocr_baseline_rows = (
+        layout_only_baselines
+        if len(layout_only_baselines) == 6
+        else (
+            _detect_waveform_row_baselines(oriented, grid.pixels_per_mm or provisional_px_mm)
+            if len(row_pulses) < 6
+            else []
+        )
+    )
 
     extra_spans = (
         _ocr_label_columns(
             oriented,
             row_pulses,
-            layout_rows=layout_only_baselines,
+            layout_rows=ocr_baseline_rows,
         )
         if min(oriented.shape[:2]) >= 180
         else []
     )
     pre_spans = _merge_same_line_spans(list(page_spans) + list(extra_spans))
     pre_text = " ".join(span.text for span in pre_spans)
-    pre_speed, pre_gain, _ = _parse_calibration(pre_text, pre_spans, embedded_text)
+    pre_speed, pre_gain, pre_cal_conf = _parse_calibration(pre_text, pre_spans, embedded_text)
     metadata_spans = (
         _ocr_metadata_bands(oriented)
-        if (pre_speed is None or pre_gain is None) and min(oriented.shape[:2]) >= 180
+        if (pre_speed is None or pre_gain is None or pre_cal_conf < 0.80)
+        and min(oriented.shape[:2]) >= 180
         else []
     )
     all_spans = tuple(_merge_same_line_spans(list(page_spans) + list(extra_spans) + list(metadata_spans)))
@@ -2976,25 +3229,38 @@ def analyze_ecg_image(
     speed, gain, calibration_confidence = _parse_calibration(
         text, all_spans, embedded_text
     )
+    ocr_std_calibration = (
+        speed == 25.0 and gain == 10.0 and calibration_confidence >= 0.80
+    )
+    calibration_not_nonstandard = (speed in (None, 25.0)) and (gain in (None, 10.0))
     if (
         grid.pixels_per_mm is None
         and grid.major_grid_px is not None
         and grid.major_grid_confidence >= 0.55
-        and speed == 25.0
-        and gain == 10.0
-        and calibration_confidence >= 0.80
+        and calibration_not_nonstandard
     ):
         cand_px_mm = float(grid.major_grid_px / 5.0)
         maj_pulses = detect_calibration_pulses(oriented, cand_px_mm)
         maj_rows = _select_calibration_rows(maj_pulses)
-        if (
+        physical_pulses_valid = (
             len(maj_rows) >= 3
             and all(
                 3.5 <= (p.width / cand_px_mm) <= 6.8
                 and 8.0 <= (p.height / cand_px_mm) <= 12.2
                 for p in maj_rows
             )
-        ):
+            and (
+                ocr_std_calibration
+                or (
+                    float(np.mean([p.confidence for p in maj_rows])) >= 0.72
+                    and all(
+                        1.45 <= (p.height / max(p.width, 1.0)) <= 2.85
+                        for p in maj_rows
+                    )
+                )
+            )
+        )
+        if physical_pulses_valid:
             grid = GridMetrics(
                 detected=True,
                 small_horizontal_px=cand_px_mm,
@@ -3016,7 +3282,8 @@ def analyze_ecg_image(
             row_pulses = maj_rows
             pulses = tuple(maj_rows)
             if len(hits_pre := _explicit_lead_hits(extra_spans, oriented.shape[1], oriented.shape[0], calibration_rows=row_pulses)) < 12:
-                extra_spans = _ocr_label_columns(oriented, row_pulses)
+                updated_rows = ocr_baseline_rows or _detect_waveform_row_baselines(oriented, grid.pixels_per_mm)
+                extra_spans = _ocr_label_columns(oriented, row_pulses, layout_rows=updated_rows)
                 all_spans = tuple(_merge_same_line_spans(list(page_spans) + list(extra_spans) + list(metadata_spans)))
                 text = " ".join(span.text for span in all_spans)
 

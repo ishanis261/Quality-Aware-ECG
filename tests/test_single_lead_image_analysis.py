@@ -196,6 +196,65 @@ class SingleLeadImageAnalysisTests(unittest.TestCase):
         self.assertTrue(app.dataframe)
         self.assertIn("Not available", str(app.dataframe[0].value))
 
+    def test_single_lead_page_renders_confidence_quality_measurements_and_atypical_gate(self) -> None:
+        from io import BytesIO
+
+        image = Image.fromarray(_lead_ii_image())
+        buf = BytesIO()
+        image.save(buf, format="PNG")
+
+        def render_page() -> None:
+            from ui.single_lead_image_page import render_single_lead_image_page as render_page_body
+
+            render_page_body()
+
+        app = AppTest.from_function(render_page, default_timeout=60).run()
+        app.file_uploader[0].upload("lead_ii.png", buf.getvalue(), "image/png").run()
+        self.assertFalse(app.exception, [item.message for item in app.exception])
+
+        # Standard 25 mm/s and 10 mm/mV with confirmation renders confidence, quality, and C2 measurements.
+        app.text_input(key="single_lead_paper_speed").set_value("25")
+        app.text_input(key="single_lead_gain").set_value("10")
+        app.checkbox(key="single_lead_calibration_checked").check()
+        app.button[0].click().run()
+        self.assertFalse(app.exception, [item.message for item in app.exception])
+
+        subheaders = [item.value for item in app.subheader]
+        self.assertIn("Calibration and tracing confidence", subheaders)
+        self.assertIn("Signal quality (single-lead image-derived research estimate)", subheaders)
+        self.assertIn("Additive interval & landmark estimates (research only)", subheaders)
+
+        metric_labels = {item.label for item in app.metric}
+        for expected in (
+            "Validation summary",
+            "Grid confidence",
+            "Calibration confidence",
+            "Tracing confidence",
+            "PR interval (est.)",
+            "Approx. QRS width proxy",
+            "QT-to-T-peak proxy",
+            "ST J+60 mV (est.)",
+            "ST J+80 mV (est.)",
+        ):
+            self.assertIn(expected, metric_labels)
+
+        # Atypical setting (20 mm/mV gain) without atypical confirmation withholds mV signal cleanly.
+        app.text_input(key="single_lead_gain").set_value("20")
+        app.checkbox(key="single_lead_atypical_calibration_checked").uncheck()
+        app.button[0].click().run()
+        self.assertFalse(app.exception, [item.message for item in app.exception])
+        self.assertTrue(any("Atypical" in w.value for w in app.warning))
+        self.assertNotIn("Additive interval & landmark estimates (research only)", [s.value for s in app.subheader])
+
+        # Confirming atypical calibration unlocks reconstruction & C2 estimates.
+        app.checkbox(key="single_lead_atypical_calibration_checked").check()
+        app.button[0].click().run()
+        self.assertFalse(app.exception, [item.message for item in app.exception])
+        self.assertIn(
+            "Additive interval & landmark estimates (research only)",
+            [s.value for s in app.subheader],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

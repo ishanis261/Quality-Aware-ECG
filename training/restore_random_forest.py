@@ -55,6 +55,11 @@ def main() -> None:
     )
     parser.add_argument("--saved-models-dir", type=Path, default=PROJECT_ROOT / "saved_models")
     parser.add_argument("--report", type=Path, default=PROJECT_ROOT / "reports" / "random_forest_report.json")
+    parser.add_argument(
+        "--validation-tuning-only",
+        action="store_true",
+        help="Run and report validation tuning without final refit, test evaluation, or artifact save.",
+    )
     args = parser.parse_args()
 
     artifact_path = args.saved_models_dir / "random_forest.joblib"
@@ -102,9 +107,54 @@ def main() -> None:
         feature_names,
         seed=42,
     )
+    expected_tuning = report.get("validation_tuning", [])
+    diagnostics = []
+    for index, actual in enumerate(tuning):
+        expected = expected_tuning[index] if index < len(expected_tuning) else {}
+        expected_thresholds = [
+            entry["threshold"]
+            for entry in expected.get("threshold_tuning", {}).get("per_class", [])
+        ]
+        actual_thresholds = actual["thresholds"]
+        diagnostics.append(
+            {
+                "candidate": index + 1,
+                "actual_params": actual["params"],
+                "expected_params": expected.get("params"),
+                "actual_validation_macro_f1": actual["validation_macro_f1"],
+                "expected_validation_macro_f1": expected.get("validation_macro_f1"),
+                "validation_macro_f1_difference": (
+                    actual["validation_macro_f1"] - expected["validation_macro_f1"]
+                    if "validation_macro_f1" in expected
+                    else None
+                ),
+                "actual_thresholds": actual_thresholds,
+                "expected_thresholds": expected_thresholds,
+                "threshold_differences": (
+                    [
+                        actual_value - expected_value
+                        for actual_value, expected_value in zip(
+                            actual_thresholds, expected_thresholds
+                        )
+                    ]
+                    if len(actual_thresholds) == len(expected_thresholds)
+                    else None
+                ),
+            }
+        )
+    print(
+        json.dumps(
+            {
+                "validation_tuning_diagnostics": diagnostics,
+                "selected_params": best["params"],
+                "report_selected_params": report.get("selected_params"),
+            },
+            indent=2,
+        ),
+        flush=True,
+    )
     if best["params"] != report.get("selected_params"):
         raise ValueError(f"Selected Random Forest parameters differ from the report: {best['params']}")
-    expected_tuning = report.get("validation_tuning", [])
     if len(tuning) != len(expected_tuning):
         raise ValueError("Number of Random Forest tuning candidates differs from the report.")
     for actual, expected in zip(tuning, expected_tuning):
@@ -136,6 +186,9 @@ def main() -> None:
         f"duration_seconds={time.perf_counter() - tuning_started:.2f}",
         flush=True,
     )
+    if args.validation_tuning_only:
+        print("Validation-tuning-only mode complete; final refit and artifact save skipped.", flush=True)
+        return
 
     refit_started = time.perf_counter()
     x_fit = np.concatenate([x_train, x_val])
@@ -158,6 +211,8 @@ def main() -> None:
         f"duration_seconds={time.perf_counter() - refit_started:.2f}",
         flush=True,
     )
+    if not metrics_reproduced:
+        raise ValueError("Fold-10 test metrics do not reproduce the archived Random Forest report.")
 
     if list(final_model.feature_names or []) != feature_names:
         raise ValueError("Trained Random Forest feature metadata changed during refit.")

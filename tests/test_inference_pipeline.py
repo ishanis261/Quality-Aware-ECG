@@ -96,13 +96,19 @@ class ECGInputValidationTests(unittest.TestCase):
         report_path = (
             Path(__file__).resolve().parents[1]
             / "reports"
-            / "random_forest_report.json"
+            / "random_forest_baseline_report.json"
         )
         report = json.loads(report_path.read_text(encoding="utf-8"))
         expected_thresholds = np.asarray(
             [report["selected_thresholds"][name] for name in ("NORM", "MI", "STTC", "HYP", "CD")]
         )
         np.testing.assert_allclose(bundle.thresholds["random_forest"], expected_thresholds)
+        np.testing.assert_allclose(
+            bundle.thresholds["random_forest"],
+            [0.46, 0.34, 0.32, 0.28, 0.34],
+            rtol=0.0,
+            atol=1e-12,
+        )
 
 
 if __name__ == "__main__":
