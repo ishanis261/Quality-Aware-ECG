@@ -235,6 +235,58 @@ class ECGImageDocumentTests(unittest.TestCase):
             self.assertEqual(item["status"], "unverified_text_extraction")
             self.assertTrue(item["requires_review"])
 
+    def test_printed_measurements_handle_split_spans_and_fullwidth_punctuation(self) -> None:
+        # Exact OCR span geometry and punctuation observed on ecg_details.png:
+        # note the right-hand spans for QT and Axis have slightly smaller y-midpoints.
+        spans = [
+            OCRSpan("HR:118bpm", 0.954, (20.0, 57.0, 188.0, 89.0)),
+            OCRSpan("QT", 0.995, (292.0, 61.0, 333.0, 88.0)),
+            OCRSpan("：424ms", 0.956, (351.0, 57.0, 445.0, 88.0)),
+            OCRSpan("PR:164ms", 0.970, (20.0, 83.0, 177.0, 118.0)),
+            OCRSpan("QTc", 0.920, (289.0, 83.0, 345.0, 118.0)),
+            OCRSpan("：487 ms", 0.872, (346.0, 86.0, 445.0, 117.0)),
+            OCRSpan("QRS:132ms", 0.972, (21.0, 113.0, 175.0, 145.0)),
+            OCRSpan("Axis:", 0.958, (289.0, 117.0, 343.0, 143.0)),
+            OCRSpan("-45°", 0.981, (362.0, 115.0, 416.0, 144.0)),
+            # Low-confidence split pair and Unicode minus out-of-range value must stay rejected.
+            OCRSpan("QT", 0.95, (20.0, 200.0, 60.0, 225.0)),
+            OCRSpan("：410ms", 0.50, (70.0, 200.0, 150.0, 225.0)),
+            OCRSpan("Axis：", 0.95, (20.0, 240.0, 80.0, 265.0)),
+            OCRSpan("−220°", 0.95, (90.0, 240.0, 150.0, 265.0)),
+        ]
+
+        values = _parse_printed_measurements(spans)
+
+        self.assertEqual(
+            set(values),
+            {"HR_bpm", "PR_ms", "QRS_ms", "QT_ms", "QTc_ms", "Axis_deg"},
+        )
+        self.assertEqual(values["HR_bpm"]["value"], 118.0)
+        self.assertEqual(values["PR_ms"]["value"], 164.0)
+        self.assertEqual(values["QRS_ms"]["value"], 132.0)
+        self.assertEqual(values["QT_ms"]["value"], 424.0)
+        self.assertAlmostEqual(values["QT_ms"]["ocr_confidence"], 0.956, places=4)
+        self.assertEqual(values["QTc_ms"]["value"], 487.0)
+        self.assertAlmostEqual(values["QTc_ms"]["ocr_confidence"], 0.872, places=4)
+        self.assertEqual(values["Axis_deg"]["value"], -45.0)
+        self.assertAlmostEqual(values["Axis_deg"]["ocr_confidence"], 0.958, places=4)
+        for item in values.values():
+            self.assertEqual(item["source"], "printed_OCR_unverified")
+            self.assertEqual(item["status"], "unverified_text_extraction")
+            self.assertTrue(item["requires_review"])
+
+        # Confirm Unicode minus and full-width equals work within valid range.
+        unicode_axis = _parse_printed_measurements(
+            [
+                OCRSpan("Axis＝", 0.91, (10.0, 10.0, 70.0, 35.0)),
+                OCRSpan("−30°", 0.89, (80.0, 9.0, 130.0, 34.0)),
+            ]
+        )
+        self.assertEqual(unicode_axis["Axis_deg"]["value"], -30.0)
+        self.assertAlmostEqual(unicode_axis["Axis_deg"]["ocr_confidence"], 0.89, places=4)
+        self.assertEqual(unicode_axis["Axis_deg"]["source"], "printed_OCR_unverified")
+        self.assertTrue(unicode_axis["Axis_deg"]["requires_review"])
+
     def test_png_upload_creates_preview_page(self) -> None:
         document = load_ecg_image_document(_image_bytes("PNG"), "scan.png")
 

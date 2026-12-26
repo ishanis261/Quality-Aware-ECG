@@ -72,6 +72,14 @@ from ui.package_image_results import (
     render_package_image_results,
     render_printed_ecg_report_sections,
 )
+from ui.lead_wise_image_analysis import (
+    LEAD_WISE_DISCLAIMER,
+    NATIVE_DIGITAL_PROVENANCE,
+    analyze_lead_wise_image_processing,
+    lead_wise_analysis_as_dict,
+    lead_wise_beat_frame,
+    lead_wise_table_frame,
+)
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 MODEL_CONFIG_PATH = PROJECT_ROOT / "deployment" / "model_config.json"
@@ -1688,6 +1696,90 @@ def _printed_report_measurement_values(
     return measurements
 
 
+def _render_lead_wise_image_analysis(
+    processing: ECGImagePageProcessing,
+    *,
+    key_prefix: str = "lead_wise",
+) -> None:
+    """Render strictly gated per-lead image-derived research measurements."""
+    lead_wise = analyze_lead_wise_image_processing(processing)
+    with st.container(border=True, key=f"{key_prefix}_lead_wise_section"):
+        st.subheader("Image-Derived Lead-Wise Analysis", anchor=False)
+        st.caption(LEAD_WISE_DISCLAIMER)
+        st.caption(
+            f"Provenance: `{lead_wise.provenance}` · "
+            f"{lead_wise.digitized_lead_count} / 12 digitized · "
+            f"{lead_wise.valid_lead_count} / 12 with validated waveform measurements. "
+            "Printed OCR values are displayed separately and are never merged here."
+        )
+        st.dataframe(
+            lead_wise_table_frame(lead_wise),
+            hide_index=True,
+            width="stretch",
+            alt="Image-derived per-lead research measurements across all 12 leads",
+        )
+        digitized_leads = [item for item in lead_wise.leads if item.signal_mv is not None]
+        if digitized_leads:
+            st.markdown("**Per-lead waveform previews and beat-level details**")
+            for item in digitized_leads:
+                label = (
+                    f"{item.display_name} · {item.digitization_status} · "
+                    f"{item.measurement_status}"
+                )
+                with st.expander(label, expanded=False):
+                    if item.reason:
+                        st.info(item.reason)
+                    for warning in item.warnings:
+                        st.warning(warning)
+                    time_axis = np.arange(item.signal_mv.size, dtype=np.float64) / lead_wise.sampling_rate_hz
+                    fig = go.Figure(
+                        go.Scatter(
+                            x=time_axis,
+                            y=item.signal_mv,
+                            mode="lines",
+                            connectgaps=False,
+                            line={"color": "#B8325A", "width": 1.4},
+                        )
+                    )
+                    fig.update_layout(
+                        height=220,
+                        margin={"l": 35, "r": 15, "t": 15, "b": 35},
+                        xaxis_title="Time (s)",
+                        yaxis_title="Voltage (mV)",
+                        showlegend=False,
+                    )
+                    st.plotly_chart(
+                        fig,
+                        width="stretch",
+                        key=f"{key_prefix}_wf_{item.lead}",
+                        alt=f"Digitized waveform preview for lead {item.display_name}",
+                    )
+                    if item.landmark_statuses:
+                        lm_parts = []
+                        for wave in ("P", "Q", "R", "S", "T"):
+                            counts = item.landmark_statuses.get(wave, {})
+                            if counts:
+                                summary_txt = ", ".join(
+                                    f"{status}: {count}"
+                                    for status, count in sorted(counts.items())
+                                )
+                                lm_parts.append(f"**{wave}:** {summary_txt}")
+                        if lm_parts:
+                            st.caption("Landmark statuses — " + " · ".join(lm_parts))
+                    if item.beat_measurements:
+                        st.dataframe(
+                            lead_wise_beat_frame(item),
+                            hide_index=True,
+                            width="stretch",
+                            alt=f"Beat-level research measurements for lead {item.display_name}",
+                        )
+        else:
+            st.caption(
+                "No digitized lead waveforms are available for preview. "
+                "Individual lead traces require confirmed grid spacing, paper speed, and voltage gain."
+            )
+
+
 def _render_image_clinical_summary(
     printed_report: PrintedECGReport | None,
     analysis: ECGAnalysis | None,
@@ -1704,11 +1796,26 @@ def _render_image_clinical_summary(
             image_processing=st.session_state.get("ecg_image_processing"),
         )
         if analysis is None:
-            st.caption(
-                "Waveform-based measurements are unavailable because image validation "
-                "was incomplete. Printed report measurements are shown separately "
-                "where available."
-            )
+            img_proc_summary = st.session_state.get("ecg_image_processing")
+            if (
+                img_proc_summary is not None
+                and hasattr(img_proc_summary, "inspection")
+                and hasattr(img_proc_summary, "reconstruction")
+            ):
+                lw_summary = analyze_lead_wise_image_processing(img_proc_summary)
+                st.caption(
+                    f"Image-derived per-lead waveform measurements: "
+                    f"{lw_summary.valid_lead_count} / 12 leads available "
+                    f"(provenance: `{lw_summary.provenance}`). "
+                    "Automated 12-lead model inference remains disabled; "
+                    "printed OCR measurements are shown separately below."
+                )
+            else:
+                st.caption(
+                    "Waveform-based measurements are unavailable because image validation "
+                    "was incomplete. Printed report measurements are shown separately "
+                    "where available."
+                )
         else:
             _render_clinical_summary_metrics(
                 analysis,
@@ -2051,12 +2158,16 @@ def _render_doctor_dashboard(
                             )
 
                             if processing.reconstruction.signal is None:
+                                lead_wise_dict = lead_wise_analysis_as_dict(
+                                    analyze_lead_wise_image_processing(processing)
+                                )
                                 st.session_state["ecg_analysis"] = None
                                 st.session_state["ecg_predictions"] = None
                                 st.session_state["analysis_record_metadata"] = {
                                     "source": "Uploaded ECG image/PDF",
                                     "filename": source_name,
                                     "image_reconstruction": inspection_as_dict(processing.inspection),
+                                    "lead_wise_image_analysis": lead_wise_dict,
                                     "printed_ocr_report": printed_report_as_dict(printed_report),
                                 }
                                 progress.progress(
@@ -2481,23 +2592,7 @@ def _render_ecg_analysis_page(analysis: ECGAnalysis | None) -> None:
                     f"{len(reconstruction.lead_waveforms)} of 12 lead strips reconstructed."
                 )
 
-        st.subheader("ECG measurements", anchor=False)
-        measurement_rows = [
-            {"Measurement": label, "Value": "Not available"}
-            for label in (
-                "Heart rate",
-                "PR interval",
-                "QRS duration",
-                "QT interval",
-                "QTc",
-            )
-        ]
-        st.dataframe(
-            pd.DataFrame(measurement_rows),
-            hide_index=True,
-            width="stretch",
-            alt="Measurements unavailable from incomplete image digitization",
-        )
+        _render_lead_wise_image_analysis(img_proc, key_prefix="ecg_analysis")
         st.caption("Model inference was not run because the image did not meet input validation.")
         if printed_report is not None:
             render_printed_ecg_report_sections(printed_report, key_prefix="analysis_nonpkg")
@@ -3122,6 +3217,7 @@ def _build_research_report_payload(
     return {
         "report_type": "12-lead ECG research analysis",
         "research_only": True,
+        "measurement_provenance": NATIVE_DIGITAL_PROVENANCE,
         "record_id": resolved_record_id,
         "record": {
             "id": resolved_record_id,

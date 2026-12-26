@@ -174,10 +174,22 @@ _PRINTED_MEASUREMENT_PATTERNS = {
         re.IGNORECASE,
     ),
     "Axis_deg": re.compile(
-        r"\bAXIS\b\s*[:=]?\s*(-?\d{1,3}(?:\.\d+)?)\s*(?:DEG)?",
+        r"\bAXIS\b\s*[:=]?\s*(-?\d{1,3}(?:\.\d+)?)\s*(?:°|DEG)?",
         re.IGNORECASE,
     ),
 }
+_PRINTED_PUNCT_TRANSLATION = str.maketrans(
+    {
+        "\uff1a": ":",  # full-width colon
+        "\uff1d": "=",  # full-width equals
+        "\uff0d": "-",  # full-width hyphen-minus
+        "\u2212": "-",  # Unicode minus sign
+        "\u2013": "-",  # en dash
+        "\u2014": "-",  # em dash
+        "\u00a0": " ",  # non-breaking space
+        "\u3000": " ",  # ideographic space
+    }
+)
 _PRINTED_MEASUREMENT_RANGES = {
     "HR_bpm": (20.0, 250.0),
     "PR_ms": (60.0, 500.0),
@@ -210,8 +222,9 @@ def _parse_printed_measurements(
     for span in _merge_same_line_spans(spans):
         if span.confidence < minimum_confidence:
             continue
+        normalized_text = span.text.translate(_PRINTED_PUNCT_TRANSLATION).upper()
         for metric, pattern in _PRINTED_MEASUREMENT_PATTERNS.items():
-            match = pattern.search(span.text.upper())
+            match = pattern.search(normalized_text)
             if match is None:
                 continue
             try:
@@ -1688,19 +1701,22 @@ def _merge_same_line_spans(spans: Sequence[OCRSpan]) -> list[OCRSpan]:
             bcy = (b.box[1] + b.box[3]) / 2.0
             if abs(acy - bcy) > max(8.0, 0.55 * min(ah, bh)):
                 continue
-            gap_pair = b.box[0] - a.box[2]
+            # Order vertically aligned spans left-to-right even when the right span's
+            # midpoint sits a pixel or two higher than the left span's midpoint.
+            left, right = (a, b) if a.box[0] <= b.box[0] else (b, a)
+            gap_pair = right.box[0] - left.box[2]
             if -6.0 <= gap_pair <= max(26.0, 2.8 * max(ah, bh)):
                 merged.append(
                     OCRSpan(
-                        text=f"{a.text.strip()} {b.text.strip()}",
-                        confidence=float(min(a.confidence, b.confidence)),
+                        text=f"{left.text.strip()} {right.text.strip()}",
+                        confidence=float(min(left.confidence, right.confidence)),
                         box=(
-                            min(a.box[0], b.box[0]),
-                            min(a.box[1], b.box[1]),
-                            max(a.box[2], b.box[2]),
-                            max(a.box[3], b.box[3]),
+                            min(left.box[0], right.box[0]),
+                            min(left.box[1], right.box[1]),
+                            max(left.box[2], right.box[2]),
+                            max(left.box[3], right.box[3]),
                         ),
-                        source=a.source,
+                        source=left.source,
                     )
                 )
             gap_prev = b.box[0] - prev.box[2]
