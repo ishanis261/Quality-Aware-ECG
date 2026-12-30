@@ -781,27 +781,6 @@ def _render_package_clinical_summary(
                             else field.reason or "Unavailable from printed report OCR."
                         )
 
-            interpretation = printed_report.printed_interpretation
-            st.markdown("**Printed machine interpretation · OCR-extracted and unverified**")
-            if interpretation.status == "extracted_unconfirmed":
-                confidence = (
-                    f" · OCR confidence {interpretation.confidence:.0%}"
-                    if interpretation.confidence is not None
-                    else ""
-                )
-                st.info(
-                    f"{interpretation.value}{confidence}\n\n"
-                    "This is unverified text read from the printed report."
-                )
-            else:
-                st.caption(
-                    "Unavailable — "
-                    + (
-                        interpretation.reason
-                        or "No interpretation text was confidently recognized."
-                    )
-                )
-
 def _render_package_technical_audit(
     artifacts: dict[str, Any],
     *,

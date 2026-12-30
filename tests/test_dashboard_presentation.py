@@ -750,6 +750,149 @@ class DashboardPresentationTests(unittest.TestCase):
             )
         )
 
+    def test_clinical_findings_shows_model_support_disagreement_and_threshold_table(self) -> None:
+        analysis = _analysis_with_reliability()
+        predictions = _model_outputs("HYP")
+        # CNN stays NORM while the three tabular models flag HYP (disagreement on both HYP & NORM).
+        predictions["cnn"]["probabilities"] = [
+            {"NORM": 0.91, "MI": 0.02, "STTC": 0.02, "HYP": 0.22, "CD": 0.03}
+        ]
+        predictions["cnn"]["predictions"] = [
+            {"NORM": True, "MI": False, "STTC": False, "HYP": False, "CD": False}
+        ]
+        # Drop one model's output? No — test complete disagreement first, and verify table + no raw probs.
+        app = AppTest.from_function(
+            _render_digital_clinical_summary,
+            args=(analysis, predictions),
+            default_timeout=30,
+        ).run()
+
+        self.assertFalse(app.exception, [item.message for item in app.exception])
+        visible_text = "\n".join(
+            item.value
+            for item in (*app.markdown, *app.caption, *app.subheader)
+        )
+        self.assertIn("Flagged by 3/4 models", visible_text)
+        for friendly_name in (
+            "1D CNN",
+            "Random Forest",
+            "Baseline XGBoost",
+            "Reliability-Guided XGBoost",
+        ):
+            self.assertIn(friendly_name, visible_text)
+        self.assertIn("Model disagreement:", visible_text)
+        self.assertIn("**NORM**", visible_text)
+        self.assertIn("**HYP**", visible_text)
+        self.assertNotIn("random_forest", visible_text)
+        self.assertNotIn("reliability_guided_xgboost_full", visible_text)
+        self.assertNotIn("0.91", visible_text)
+        self.assertNotIn("0.22", visible_text)
+        self.assertIn("Per-model threshold results", [exp.label for exp in app.expander])
+        threshold_tables = [df.value for df in app.dataframe if "Model" in df.value.columns]
+        self.assertEqual(len(threshold_tables), 1)
+        table = threshold_tables[0]
+        self.assertEqual(list(table.columns), ["Model", "NORM", "MI", "STTC", "HYP", "CD"])
+        self.assertEqual(list(table["Model"]), [
+            "1D CNN",
+            "Random Forest",
+            "Baseline XGBoost",
+            "Reliability-Guided XGBoost",
+        ])
+        self.assertEqual(list(table["HYP"]), [
+            "Below threshold",
+            "Threshold met",
+            "Threshold met",
+            "Threshold met",
+        ])
+
+    def test_reported_ecg_findings_integrated_in_status_card_without_blue_alert(self) -> None:
+        processing = SimpleNamespace(reconstruction=SimpleNamespace(signal=None))
+        interp_text = "Sinus tachycardia · Left Axis Deviation · Possible LBBB"
+        printed_report = extract_printed_ecg_report(
+            None,
+            ocr_spans=(
+                OCRSpan(
+                    "HR: 112 bpm",
+                    0.95,
+                    (360.0, 24.0, 500.0, 48.0),
+                    "printed-header",
+                ),
+                OCRSpan(
+                    interp_text,
+                    0.94,
+                    (360.0, 54.0, 920.0, 82.0),
+                    "printed-header",
+                ),
+            ),
+            run_targeted_ocr=False,
+        )
+        # Ensure we verify against whatever the parser actually returned, preserving confidence.
+        extracted = printed_report.printed_interpretation
+        self.assertEqual(extracted.status, "extracted_unconfirmed")
+        self.assertIsNotNone(extracted.confidence)
+
+        app = AppTest.from_function(
+            _render_image_clinical_summary,
+            args=(processing, printed_report),
+            default_timeout=30,
+        ).run()
+
+        self.assertFalse(app.exception, [item.message for item in app.exception])
+        metrics = {metric.label: metric.value for metric in app.metric}
+        self.assertEqual(metrics["Assessment"], "Inconclusive · insufficient data")
+        self.assertEqual(app.info, [])
+        all_markdown = "\n".join(item.value for item in app.markdown)
+        all_captions = "\n".join(item.value for item in app.caption)
+        self.assertIn("**Reported ECG Findings**", all_markdown)
+        self.assertIn(extracted.value, all_markdown)
+        self.assertIn("Reported interpretation · Pending verification", all_captions)
+        self.assertNotIn("Printed machine interpretation", all_markdown)
+        self.assertIn("Medical review:** Recommended", all_markdown)
+
+    def test_reported_ecg_findings_hidden_when_no_interpretation_exists(self) -> None:
+        processing = SimpleNamespace(reconstruction=SimpleNamespace(signal=None))
+        # Case A: completely empty printed report (no measurements, no interpretation)
+        empty_report = extract_printed_ecg_report(None, ocr_spans=(), run_targeted_ocr=False)
+        app_empty = AppTest.from_function(
+            _render_image_clinical_summary,
+            args=(processing, empty_report),
+            default_timeout=30,
+        ).run()
+        self.assertFalse(app_empty.exception, [item.message for item in app_empty.exception])
+        self.assertEqual(
+            {metric.label: metric.value for metric in app_empty.metric}["Assessment"],
+            "Inconclusive · insufficient data",
+        )
+        self.assertNotIn("Reported ECG Findings", "\n".join(i.value for i in app_empty.markdown))
+        self.assertNotIn("Pending verification", "\n".join(i.value for i in app_empty.caption))
+        self.assertEqual(app_empty.info, [])
+
+        # Case B: OCR measurements exist, but no printed machine interpretation
+        meas_only_report = extract_printed_ecg_report(
+            None,
+            ocr_spans=(
+                OCRSpan(
+                    "HR: 112 bpm",
+                    0.95,
+                    (360.0, 24.0, 500.0, 48.0),
+                    "printed-header",
+                ),
+            ),
+            run_targeted_ocr=False,
+        )
+        app_meas = AppTest.from_function(
+            _render_image_clinical_summary,
+            args=(processing, meas_only_report),
+            default_timeout=30,
+        ).run()
+        self.assertFalse(app_meas.exception, [item.message for item in app_meas.exception])
+        metrics = {metric.label: metric.value for metric in app_meas.metric}
+        self.assertEqual(metrics["Heart Rate"], "112 bpm")
+        self.assertEqual(metrics["Assessment"], "Inconclusive · insufficient data")
+        self.assertNotIn("Reported ECG Findings", "\n".join(i.value for i in app_meas.markdown))
+        self.assertNotIn("Pending verification", "\n".join(i.value for i in app_meas.caption))
+        self.assertEqual(app_meas.info, [])
+
 
 if __name__ == "__main__":
     unittest.main()

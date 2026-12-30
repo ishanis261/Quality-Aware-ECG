@@ -117,6 +117,7 @@ class ECGImagePageProcessing:
     reconstruction: ReconstructionResult
     enhanced_image: Image.Image
     diagnostic_images: dict[str, Image.Image] = field(default_factory=dict)
+    preprocessing_diagnostics: dict[str, Any] = field(default_factory=dict)
 
 
 _PDF_CALIBRATION_SPEED = re.compile(
@@ -457,6 +458,7 @@ def process_ecg_image_page(
         reconstruction=reconstruction,
         enhanced_image=result.enhanced_image,
         diagnostic_images=dict(result.diagnostic_images or {}),
+        preprocessing_diagnostics=dict(getattr(result, "preprocessing_diagnostics", None) or {}),
     )
 
 

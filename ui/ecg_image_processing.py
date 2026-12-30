@@ -41,6 +41,51 @@ class GridMetrics:
     failure_reason: str | None = None
     major_grid_px: float | None = None
     major_grid_confidence: float = 0.0
+    detector_method: str = "global"
+    distortion_detected: bool = False
+    local_accepted_tiles: int = 0
+    local_total_tiles: int = 0
+    local_spacing_cv: float | None = None
+    local_grid_diagnostics: Mapping[str, Any] | None = field(default=None, compare=False)
+
+
+@dataclass(frozen=True)
+class LocalGridTile:
+    row: int
+    col: int
+    x0: int
+    y0: int
+    x1: int
+    y1: int
+    small_x_px: float | None
+    small_y_px: float | None
+    large_x_px: float | None
+    large_y_px: float | None
+    conf_x: float
+    conf_y: float
+    axis_conf: float
+    ratio_x: float | None
+    ratio_y: float | None
+    is_five_to_one: bool
+    accepted: bool
+    reject_reason: str | None
+
+
+@dataclass(frozen=True)
+class LocalGridAnalysis:
+    tiles: tuple[LocalGridTile, ...]
+    grid_rows: int
+    grid_cols: int
+    accepted_count: int
+    rejected_count: int
+    local_pixels_per_mm_median: float | None
+    spacing_cv_x: float | None
+    spacing_cv_y: float | None
+    distortion_fraction: float | None
+    distortion_detected: bool
+    confidence_map: np.ndarray
+    spatial_confidence: float
+    diagnostic_overlay: Image.Image | None = None
 
 
 @dataclass(frozen=True)
@@ -80,6 +125,9 @@ class DigitizationResult:
     warning: str | None
     trace_x_start: int = 0
     trace_pixel_y: np.ndarray | None = None
+    extraction_method: str = "greedy"
+    extraction_confidence: float = 0.0
+    diagnostics: Mapping[str, Any] | None = field(default=None, compare=False)
 
 
 @dataclass(frozen=True)
@@ -120,6 +168,7 @@ class ImageProcessingResult:
     candidate_pulses: tuple[PulseDetection, ...] = ()
     diagnostic_images: Mapping[str, Image.Image] = None  # type: ignore[assignment]
     printed_measurements: Mapping[str, Mapping[str, Any]] = field(default_factory=dict)
+    preprocessing_diagnostics: Mapping[str, Any] = field(default_factory=dict)
 
 
 _LEAD_CANONICAL = {
@@ -571,7 +620,11 @@ def _estimate_and_deskew(
     *,
     max_angle_deg: float = 9.0,
 ) -> tuple[np.ndarray, float]:
-    """Correct small camera tilt (-9..+9 deg) when strong long lines align."""
+    """Correct camera tilt (-max_angle_deg..+max_angle_deg) when strong long lines align.
+
+    Uses expanded canvas for tilts > 9 degrees so waveform edges are not clipped,
+    and falls back to the input image if sharpness or ink retention degrades.
+    """
     height, width = image.shape[:2]
     if min(height, width) < 200:
         return image, 0.0
@@ -606,7 +659,8 @@ def _estimate_and_deskew(
             if abs(folded) <= max_angle_deg:
                 angles.append(folded)
                 lengths.append(seg_len)
-    if len(angles) < 10:
+    min_lines = 12 if max_angle_deg > 9.0 else 10
+    if len(angles) < min_lines:
         return image, 0.0
     angle_arr = np.asarray(angles, dtype=np.float64)
     weight_arr = np.asarray(lengths, dtype=np.float64)
@@ -614,7 +668,8 @@ def _estimate_and_deskew(
     cum_w = np.cumsum(weight_arr[order])
     skew_deg = float(angle_arr[order][np.searchsorted(cum_w, cum_w[-1] * 0.5)])
     spread = float(np.sqrt(np.average((angle_arr - skew_deg) ** 2, weights=weight_arr)))
-    if not (0.45 <= abs(skew_deg) <= max_angle_deg and spread <= 1.9):
+    max_spread = 2.4 if max_angle_deg > 9.0 else 1.9
+    if not (0.45 <= abs(skew_deg) <= max_angle_deg and spread <= max_spread):
         return image, 0.0
 
     def _axis_sharpness(bgr_img: np.ndarray) -> float:
@@ -628,16 +683,34 @@ def _estimate_and_deskew(
         combined_hi = np.maximum(hi_gray, hi_pink)
         return float(np.var(combined_hi.mean(axis=0)) + np.var(combined_hi.mean(axis=1)))
 
+    def _dark_ink_count(bgr_img: np.ndarray) -> int:
+        g = cv2.cvtColor(bgr_img, cv2.COLOR_BGR2GRAY)
+        return int(np.count_nonzero(g < 110))
+
     center = (width / 2.0, height / 2.0)
     matrix = cv2.getRotationMatrix2D(center, skew_deg, 1.0)
+    if abs(skew_deg) > 9.0:
+        cos_a = abs(float(matrix[0, 0]))
+        sin_a = abs(float(matrix[0, 1]))
+        new_w = int(round(height * sin_a + width * cos_a))
+        new_h = int(round(height * cos_a + width * sin_a))
+        matrix[0, 2] += (new_w / 2.0) - center[0]
+        matrix[1, 2] += (new_h / 2.0) - center[1]
+        out_size = (new_w, new_h)
+    else:
+        out_size = (width, height)
+
     rotated = cv2.warpAffine(
         image,
         matrix,
-        (width, height),
+        out_size,
         flags=cv2.INTER_CUBIC,
         borderMode=cv2.BORDER_REPLICATE,
     )
     if _axis_sharpness(rotated) < _axis_sharpness(image) * 1.02:
+        return image, 0.0
+    orig_ink = _dark_ink_count(image)
+    if orig_ink >= 500 and _dark_ink_count(rotated) < orig_ink * 0.90:
         return image, 0.0
     return rotated, skew_deg
 
@@ -1052,9 +1125,14 @@ def _local_spacing_variation(
     return float(np.std(measurements) / np.mean(measurements))
 
 
-def detect_ecg_grid(image: np.ndarray) -> GridMetrics:
-    """Use morphology and periodicity on both axes to qualify ECG grid pitch."""
-    grid_strength = _grid_strength_map(image)
+def _detect_ecg_grid_global(
+    image: np.ndarray,
+    *,
+    grid_strength: np.ndarray | None = None,
+) -> GridMetrics:
+    """Use global morphology and periodicity on both axes to qualify ECG grid pitch."""
+    if grid_strength is None:
+        grid_strength = _grid_strength_map(image)
     p98 = float(np.percentile(grid_strength, 98))
     scale_factor = 180.0 / max(p98, 18.0)
     norm_gray = np.clip(255.0 - grid_strength * scale_factor, 0.0, 255.0).astype(np.uint8)
@@ -1210,6 +1288,443 @@ def detect_ecg_grid(image: np.ndarray) -> GridMetrics:
         failure_reason=failure_reason,
         major_grid_px=major_grid_px,
         major_grid_confidence=major_grid_conf,
+        detector_method="global" if detected else "global_fallback",
+    )
+
+
+def _tile_has_genuine_five_to_one(
+    profile: np.ndarray,
+    small: float | None,
+    large: float | None,
+) -> tuple[bool, float | None]:
+    """Verify a tile's major/minor peak ratio reflects a true 5:1 ECG grid.
+
+    Rejects misleading 4:1, 3:1, or 6:1 periodic patterns while tolerating mild
+    local foreshortening (4.35 <= ratio <= 5.65).
+    """
+    if small is None or large is None or small <= 0:
+        return False, None
+    ratio = float(large / small)
+    if not (4.35 <= ratio <= 5.65):
+        return False, ratio
+    ac = _profile_autocorrelation(profile)
+    if ac is None:
+        return False, ratio
+    lag_5 = int(round(large))
+    lag_4 = int(round(4.0 * small))
+    lag_3 = int(round(3.0 * small))
+    if lag_5 >= len(ac) or lag_4 >= len(ac) or lag_3 >= len(ac):
+        return False, ratio
+    # On genuine 5:1 paper, the 5x peak rebounds noticeably above the 4x minor lag.
+    if lag_5 > lag_4 and float(ac[lag_5]) < float(ac[lag_4]) - 0.02:
+        return False, ratio
+    return True, ratio
+
+
+def _build_local_grid_overlay(
+    image: np.ndarray,
+    tiles: Sequence[LocalGridTile],
+    confidence_map: np.ndarray,
+    *,
+    distortion_detected: bool,
+    distortion_fraction: float | None,
+    method: str,
+) -> Image.Image:
+    """Render tile-level grid acceptance, rejection reasons, and spatial confidence."""
+    h_img, w_img = image.shape[:2]
+    vis = image.copy()
+    if confidence_map.shape[:2] == (h_img, w_img):
+        heat = np.zeros_like(vis)
+        scaled = np.clip(confidence_map * 255.0, 0, 255).astype(np.uint8)
+        heat[..., 1] = scaled
+        mask = confidence_map > 0.01
+        if np.any(mask):
+            blended = cv2.addWeighted(vis, 0.78, heat, 0.22, 0.0)
+            vis[mask] = blended[mask]
+
+    thickness = max(1, min(h_img, w_img) // 450)
+    font_scale = max(0.38, min(h_img, w_img) / 2400.0)
+    for tile in tiles:
+        color = (40, 190, 70) if tile.accepted else (40, 70, 220)
+        cv2.rectangle(vis, (tile.x0, tile.y0), (tile.x1 - 1, tile.y1 - 1), color, thickness)
+        if tile.accepted and tile.small_x_px and tile.small_y_px:
+            px_mm = 0.5 * (tile.small_x_px + tile.small_y_px)
+            label = f"OK {px_mm:.1f}px {tile.axis_conf:.0%}"
+        else:
+            label = tile.reject_reason or "rejected"
+        cv2.putText(
+            vis,
+            label,
+            (tile.x0 + 6, min(tile.y1 - 6, tile.y0 + 18)),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            font_scale,
+            color,
+            max(1, thickness),
+        )
+    accepted = sum(1 for t in tiles if t.accepted)
+    cv_txt = f"{distortion_fraction:.1%}" if distortion_fraction is not None else "n/a"
+    banner = (
+        f"M2 {method} | accepted={accepted}/{len(tiles)} | local CV={cv_txt}"
+        + (" | DISTORTION" if distortion_detected else "")
+    )
+    cv2.rectangle(vis, (0, 0), (w_img - 1, 28), (25, 25, 25), -1)
+    cv2.putText(vis, banner, (8, 19), cv2.FONT_HERSHEY_SIMPLEX, 0.52, (240, 240, 240), 1)
+    return _resize_overlay_preview(vis)
+
+
+def detect_local_ecg_grid(
+    image: np.ndarray,
+    *,
+    grid_strength: np.ndarray | None = None,
+    rows: int = 4,
+    cols: int = 3,
+    overlap: float = 0.30,
+    build_overlay: bool = True,
+) -> LocalGridAnalysis:
+    """Analyze overlapping local tiles independently for 5:1 grid pitch and distortion.
+
+    Never lowers the 0.45 confidence threshold or relaxes the 5:1 major/minor check.
+    """
+    h_img, w_img = image.shape[:2]
+    if grid_strength is None:
+        grid_strength = _grid_strength_map(image)
+    conf_sum = np.zeros((h_img, w_img), dtype=np.float32)
+    conf_wt = np.zeros((h_img, w_img), dtype=np.float32)
+
+    tile_h = max(1, int(round(h_img / (rows - (rows - 1) * overlap))))
+    tile_w = max(1, int(round(w_img / (cols - (cols - 1) * overlap))))
+    step_y = max(1, int(round(tile_h * (1.0 - overlap)))) if rows > 1 else h_img
+    step_x = max(1, int(round(tile_w * (1.0 - overlap)))) if cols > 1 else w_img
+
+    tiles: list[LocalGridTile] = []
+    accepted_x: list[float] = []
+    accepted_y: list[float] = []
+    accepted_confs: list[float] = []
+
+    for r in range(rows):
+        y0 = min(max(0, h_img - tile_h), r * step_y)
+        y1 = min(h_img, y0 + tile_h)
+        for c in range(cols):
+            x0 = min(max(0, w_img - tile_w), c * step_x)
+            x1 = min(w_img, x0 + tile_w)
+            patch = grid_strength[y0:y1, x0:x1]
+            if min(patch.shape[:2]) < 120:
+                tiles.append(
+                    LocalGridTile(
+                        r, c, x0, y0, x1, y1,
+                        None, None, None, None,
+                        0.0, 0.0, 0.0, None, None,
+                        False, False, "tile_too_small",
+                    )
+                )
+                continue
+            prof_x = patch.mean(axis=0)
+            prof_y = patch.mean(axis=1)
+            x_small, x_conf, x_large = _spacing_from_profile(prof_x)
+            y_small, y_conf, y_large = _spacing_from_profile(prof_y)
+            axis_conf = float(min(x_conf, y_conf))
+            ok_x, ratio_x = _tile_has_genuine_five_to_one(prof_x, x_small, x_large)
+            ok_y, ratio_y = _tile_has_genuine_five_to_one(prof_y, y_small, y_large)
+            five_to_one = bool(ok_x and ok_y)
+
+            reject_reason: str | None = None
+            if x_small is None or y_small is None:
+                reject_reason = "missing_minor"
+            elif abs(x_small - y_small) / max(x_small, y_small) > 0.22:
+                reject_reason = "axis_mismatch"
+            elif not five_to_one:
+                reject_reason = "non_5:1"
+            elif axis_conf < 0.45:
+                reject_reason = f"low_conf({axis_conf:.0%})"
+
+            accepted = reject_reason is None
+            if accepted and x_small is not None and y_small is not None:
+                accepted_x.append(float(x_small))
+                accepted_y.append(float(y_small))
+                accepted_confs.append(axis_conf)
+                conf_sum[y0:y1, x0:x1] += axis_conf
+                conf_wt[y0:y1, x0:x1] += 1.0
+
+            tiles.append(
+                LocalGridTile(
+                    r, c, x0, y0, x1, y1,
+                    x_small, y_small, x_large, y_large,
+                    float(x_conf), float(y_conf), axis_conf,
+                    ratio_x, ratio_y, five_to_one, accepted, reject_reason,
+                )
+            )
+
+    confidence_map = np.where(conf_wt > 0, conf_sum / np.maximum(conf_wt, 1.0), 0.0).astype(np.float32)
+    accepted_count = len(accepted_confs)
+    rejected_count = len(tiles) - accepted_count
+    px_mm_median = (
+        float(np.median([(x + y) / 2.0 for x, y in zip(accepted_x, accepted_y)]))
+        if accepted_count >= 1
+        else None
+    )
+    cv_x = (
+        float(np.std(accepted_x) / np.mean(accepted_x))
+        if len(accepted_x) >= 3 and np.mean(accepted_x) > 0
+        else None
+    )
+    cv_y = (
+        float(np.std(accepted_y) / np.mean(accepted_y))
+        if len(accepted_y) >= 3 and np.mean(accepted_y) > 0
+        else None
+    )
+    cv_vals = [v for v in (cv_x, cv_y) if v is not None]
+    distortion_fraction = float(max(cv_vals)) if cv_vals else None
+    distortion_detected = bool(distortion_fraction is not None and distortion_fraction > 0.08)
+    spatial_conf = float(np.median(accepted_confs)) if accepted_confs else 0.0
+    overlay = (
+        _build_local_grid_overlay(
+            image,
+            tiles,
+            confidence_map,
+            distortion_detected=distortion_detected,
+            distortion_fraction=distortion_fraction,
+            method="local_tiles" if accepted_count >= 3 else "local_insufficient",
+        )
+        if build_overlay
+        else None
+    )
+    return LocalGridAnalysis(
+        tiles=tuple(tiles),
+        grid_rows=rows,
+        grid_cols=cols,
+        accepted_count=accepted_count,
+        rejected_count=rejected_count,
+        local_pixels_per_mm_median=px_mm_median,
+        spacing_cv_x=cv_x,
+        spacing_cv_y=cv_y,
+        distortion_fraction=distortion_fraction,
+        distortion_detected=distortion_detected,
+        confidence_map=confidence_map,
+        spatial_confidence=spatial_conf,
+        diagnostic_overlay=overlay,
+    )
+
+
+def detect_ecg_grid(
+    image: np.ndarray,
+    *,
+    include_local_overlay: bool = False,
+) -> GridMetrics:
+    """Detect ECG grid using local overlapping tiles with global detector fallback.
+
+    Preserves the 0.45 confidence threshold and 5:1 harmonic checks. Withholds a
+    single global ``pixels_per_mm`` value when significant perspective/curvature
+    distortion is detected across local tiles.
+    """
+    grid_strength = _grid_strength_map(image)
+    global_res = _detect_ecg_grid_global(image, grid_strength=grid_strength)
+    local_res = detect_local_ecg_grid(
+        image,
+        grid_strength=grid_strength,
+        build_overlay=include_local_overlay,
+    )
+
+    local_diag: dict[str, Any] = {
+        "accepted_tiles": local_res.accepted_count,
+        "total_tiles": len(local_res.tiles),
+        "rejected_tiles": local_res.rejected_count,
+        "local_pixels_per_mm_median": local_res.local_pixels_per_mm_median,
+        "spacing_cv_x": local_res.spacing_cv_x,
+        "spacing_cv_y": local_res.spacing_cv_y,
+        "distortion_fraction": local_res.distortion_fraction,
+        "distortion_detected": local_res.distortion_detected,
+        "spatial_confidence": local_res.spatial_confidence,
+        "rejected_reasons": {
+            t.reject_reason: sum(1 for x in local_res.tiles if x.reject_reason == t.reject_reason)
+            for t in local_res.tiles
+            if t.reject_reason is not None
+        },
+        "overlay": local_res.diagnostic_overlay,
+    }
+
+    # Case 1: Local tiles detect genuine severe distortion (>12% CV) -> never assume one global scale.
+    if (
+        local_res.distortion_detected
+        and local_res.distortion_fraction is not None
+        and local_res.distortion_fraction > 0.12
+    ):
+        reason = (
+            f"perspective or curvature distortion detected across local tiles "
+            f"(spacing CV {local_res.distortion_fraction:.1%} > 12%); "
+            "single global pixels_per_mm withheld"
+        )
+        return GridMetrics(
+            detected=False,
+            small_horizontal_px=global_res.small_horizontal_px,
+            small_vertical_px=global_res.small_vertical_px,
+            large_horizontal_px=global_res.large_horizontal_px,
+            large_vertical_px=global_res.large_vertical_px,
+            pixels_per_mm=None,
+            horizontal_confidence=global_res.horizontal_confidence,
+            vertical_confidence=global_res.vertical_confidence,
+            distortion_fraction=local_res.distortion_fraction,
+            horizontal_line_count=global_res.horizontal_line_count,
+            vertical_line_count=global_res.vertical_line_count,
+            confidence=min(0.44, float(global_res.confidence) * 0.55),
+            failure_reason=reason,
+            major_grid_px=None,
+            major_grid_confidence=0.0,
+            detector_method="local_distortion_rejected",
+            distortion_detected=True,
+            local_accepted_tiles=local_res.accepted_count,
+            local_total_tiles=len(local_res.tiles),
+            local_spacing_cv=local_res.distortion_fraction,
+            local_grid_diagnostics=local_diag,
+        )
+
+    # Case 2: Global detector passed -> validate against local distortion and non-5:1 rejections.
+    if global_res.detected:
+        non_5_1_rejects = sum(1 for t in local_res.tiles if t.reject_reason == "non_5:1")
+        if local_res.accepted_count == 0 and non_5_1_rejects >= 3:
+            reason = (
+                f"global candidate ({global_res.pixels_per_mm:.2f} px/mm) rejected by local tiles: "
+                f"non-5:1 periodic pattern detected ({non_5_1_rejects}/{len(local_res.tiles)} tiles)"
+                if global_res.pixels_per_mm is not None
+                else f"global candidate rejected by local tiles: non-5:1 periodic pattern ({non_5_1_rejects}/{len(local_res.tiles)} tiles)"
+            )
+            return GridMetrics(
+                detected=False,
+                small_horizontal_px=global_res.small_horizontal_px,
+                small_vertical_px=global_res.small_vertical_px,
+                large_horizontal_px=global_res.large_horizontal_px,
+                large_vertical_px=global_res.large_vertical_px,
+                pixels_per_mm=None,
+                horizontal_confidence=global_res.horizontal_confidence,
+                vertical_confidence=global_res.vertical_confidence,
+                distortion_fraction=local_res.distortion_fraction,
+                horizontal_line_count=global_res.horizontal_line_count,
+                vertical_line_count=global_res.vertical_line_count,
+                confidence=min(0.44, float(global_res.confidence) * 0.55),
+                failure_reason=reason,
+                major_grid_px=None,
+                major_grid_confidence=0.0,
+                detector_method="local_non_5_1_rejected",
+                distortion_detected=local_res.distortion_detected,
+                local_accepted_tiles=local_res.accepted_count,
+                local_total_tiles=len(local_res.tiles),
+                local_spacing_cv=local_res.distortion_fraction,
+                local_grid_diagnostics=local_diag,
+            )
+        if local_res.distortion_detected:
+            # Moderate distortion (8%-12% CV): withhold single global px/mm for safety.
+            reason = (
+                f"moderate local grid distortion detected "
+                f"(spacing CV {local_res.distortion_fraction:.1%} > 8%); "
+                "single global pixels_per_mm withheld"
+            )
+            return GridMetrics(
+                detected=False,
+                small_horizontal_px=global_res.small_horizontal_px,
+                small_vertical_px=global_res.small_vertical_px,
+                large_horizontal_px=global_res.large_horizontal_px,
+                large_vertical_px=global_res.large_vertical_px,
+                pixels_per_mm=None,
+                horizontal_confidence=global_res.horizontal_confidence,
+                vertical_confidence=global_res.vertical_confidence,
+                distortion_fraction=local_res.distortion_fraction,
+                horizontal_line_count=global_res.horizontal_line_count,
+                vertical_line_count=global_res.vertical_line_count,
+                confidence=min(0.44, float(global_res.confidence) * 0.55),
+                failure_reason=reason,
+                major_grid_px=None,
+                major_grid_confidence=0.0,
+                detector_method="local_distortion_rejected",
+                distortion_detected=True,
+                local_accepted_tiles=local_res.accepted_count,
+                local_total_tiles=len(local_res.tiles),
+                local_spacing_cv=local_res.distortion_fraction,
+                local_grid_diagnostics=local_diag,
+            )
+        return GridMetrics(
+            detected=True,
+            small_horizontal_px=global_res.small_horizontal_px,
+            small_vertical_px=global_res.small_vertical_px,
+            large_horizontal_px=global_res.large_horizontal_px,
+            large_vertical_px=global_res.large_vertical_px,
+            pixels_per_mm=global_res.pixels_per_mm,
+            horizontal_confidence=global_res.horizontal_confidence,
+            vertical_confidence=global_res.vertical_confidence,
+            distortion_fraction=local_res.distortion_fraction or global_res.distortion_fraction,
+            horizontal_line_count=global_res.horizontal_line_count,
+            vertical_line_count=global_res.vertical_line_count,
+            confidence=global_res.confidence,
+            failure_reason=None,
+            major_grid_px=global_res.major_grid_px,
+            major_grid_confidence=global_res.major_grid_confidence,
+            detector_method="global",
+            distortion_detected=False,
+            local_accepted_tiles=local_res.accepted_count,
+            local_total_tiles=len(local_res.tiles),
+            local_spacing_cv=local_res.distortion_fraction,
+            local_grid_diagnostics=local_diag,
+        )
+
+    # Case 3: Global detector missed (e.g. missing grid sections / uneven shadow / mild curl),
+    # but >=3 independent local tiles pass BOTH 5:1 and >=0.45 with uniform spacing (CV <= 8%).
+    if (
+        local_res.accepted_count >= 3
+        and not local_res.distortion_detected
+        and local_res.spatial_confidence >= 0.45
+        and local_res.local_pixels_per_mm_median is not None
+        and global_res.horizontal_line_count >= 20
+        and global_res.vertical_line_count >= 20
+    ):
+        acc_x = [t.small_x_px for t in local_res.tiles if t.accepted and t.small_x_px is not None]
+        acc_y = [t.small_y_px for t in local_res.tiles if t.accepted and t.small_y_px is not None]
+        acc_lx = [t.large_x_px for t in local_res.tiles if t.accepted and t.large_x_px is not None]
+        acc_ly = [t.large_y_px for t in local_res.tiles if t.accepted and t.large_y_px is not None]
+        return GridMetrics(
+            detected=True,
+            small_horizontal_px=float(np.median(acc_y)) if acc_y else None,
+            small_vertical_px=float(np.median(acc_x)) if acc_x else None,
+            large_horizontal_px=float(np.median(acc_ly)) if acc_ly else None,
+            large_vertical_px=float(np.median(acc_lx)) if acc_lx else None,
+            pixels_per_mm=local_res.local_pixels_per_mm_median,
+            horizontal_confidence=float(np.median([t.conf_y for t in local_res.tiles if t.accepted])),
+            vertical_confidence=float(np.median([t.conf_x for t in local_res.tiles if t.accepted])),
+            distortion_fraction=local_res.distortion_fraction,
+            horizontal_line_count=global_res.horizontal_line_count,
+            vertical_line_count=global_res.vertical_line_count,
+            confidence=local_res.spatial_confidence,
+            failure_reason=None,
+            major_grid_px=None,
+            major_grid_confidence=0.0,
+            detector_method="local_tiles",
+            distortion_detected=False,
+            local_accepted_tiles=local_res.accepted_count,
+            local_total_tiles=len(local_res.tiles),
+            local_spacing_cv=local_res.distortion_fraction,
+            local_grid_diagnostics=local_diag,
+        )
+
+    # Case 4: Safe fallback to existing global failure result with local diagnostics attached.
+    return GridMetrics(
+        detected=False,
+        small_horizontal_px=global_res.small_horizontal_px,
+        small_vertical_px=global_res.small_vertical_px,
+        large_horizontal_px=global_res.large_horizontal_px,
+        large_vertical_px=global_res.large_vertical_px,
+        pixels_per_mm=None,
+        horizontal_confidence=global_res.horizontal_confidence,
+        vertical_confidence=global_res.vertical_confidence,
+        distortion_fraction=local_res.distortion_fraction or global_res.distortion_fraction,
+        horizontal_line_count=global_res.horizontal_line_count,
+        vertical_line_count=global_res.vertical_line_count,
+        confidence=global_res.confidence,
+        failure_reason=global_res.failure_reason,
+        major_grid_px=global_res.major_grid_px,
+        major_grid_confidence=global_res.major_grid_confidence,
+        detector_method="global_fallback",
+        distortion_detected=local_res.distortion_detected,
+        local_accepted_tiles=local_res.accepted_count,
+        local_total_tiles=len(local_res.tiles),
+        local_spacing_cv=local_res.distortion_fraction,
+        local_grid_diagnostics=local_diag,
     )
 
 
@@ -1245,8 +1760,8 @@ def _detect_document_grid(image: np.ndarray) -> GridMetrics:
     )
 
 
-def _ink_contrast(image: np.ndarray, pixels_per_mm: float | None = 4.0) -> np.ndarray:
-    """Suppress pink/red grids and uneven shadows to isolate dark ECG ink."""
+def _ink_contrast_legacy(image: np.ndarray, pixels_per_mm: float | None = 4.0) -> np.ndarray:
+    """Original max-channel morphological ink contrast (preserved as fallback)."""
     ink = np.max(image, axis=2)
     k = (
         max(9, int(round(pixels_per_mm * 2.5)) | 1)
@@ -1264,6 +1779,64 @@ def _ink_contrast(image: np.ndarray, pixels_per_mm: float | None = 4.0) -> np.nd
     gate = np.clip((raw - 8.0) / 14.0, 0.0, 1.0)
     blended = np.maximum(raw, rel * gate)
     return np.clip(blended, 0.0, 255.0).astype(np.uint8)
+
+
+def _ink_contrast_lab(image: np.ndarray, pixels_per_mm: float | None = 4.0) -> np.ndarray:
+    """Suppress pink grid lines and anti-aliased red halos using CIE Lab chroma."""
+    legacy = _ink_contrast_legacy(image, pixels_per_mm)
+    lab = cv2.cvtColor(image, cv2.COLOR_BGR2LAB).astype(np.float32)
+    lum, a_ch = lab[..., 0], lab[..., 1]
+    k = (
+        max(9, int(round(pixels_per_mm * 2.5)) | 1)
+        if pixels_per_mm is not None
+        else max(9, int(round(min(lum.shape[:2]) * 0.007)) | 1)
+    )
+    max_k = max(3, (min(lum.shape[:2]) // 2) | 1)
+    k = min(k, max_k)
+    if k % 2 == 0:
+        k = max(3, k - 1)
+    kernel = np.ones((k, k), dtype=np.uint8)
+    bg_lum = cv2.morphologyEx(lum.astype(np.uint8), cv2.MORPH_CLOSE, kernel).astype(np.float32)
+    bg_a = cv2.morphologyEx(a_ch.astype(np.uint8), cv2.MORPH_CLOSE, kernel).astype(np.float32)
+    delta_lum = np.clip(bg_lum - lum, 0.0, 255.0)
+
+    # Suppress pink grid strokes and anti-aliased red-tinted halos while keeping dark neutral cores.
+    pink_halo = (a_ch >= 136.0) & ((a_ch - np.minimum(bg_a, 134.0)) >= 4.0) & (lum >= 85.0) & (delta_lum < 140.0)
+    bgr_i = image.astype(np.int16)
+    pink_tint = ((bgr_i[..., 2] - bgr_i[..., 1]) >= 18) & (lum >= 75.0) & (delta_lum < 150.0)
+    suppress = pink_halo | pink_tint
+    rel_lum = np.clip(delta_lum / np.maximum(bg_lum, 32.0) * 255.0, 0.0, 255.0)
+    gate_lum = np.clip((delta_lum - 8.0) / 14.0, 0.0, 1.0)
+    lab_resp = np.maximum(delta_lum, rel_lum * gate_lum)
+    out = np.where(suppress, 0.0, np.maximum(legacy.astype(np.float32), lab_resp * 0.85))
+    return np.clip(out, 0.0, 255.0).astype(np.uint8)
+
+
+def _ink_contrast_with_meta(
+    image: np.ndarray,
+    pixels_per_mm: float | None = 4.0,
+) -> tuple[np.ndarray, str, str | None]:
+    """Return ``(contrast_map, method_used, fallback_reason)`` with safe legacy fallback."""
+    legacy = _ink_contrast_legacy(image, pixels_per_mm)
+    if image.size == 0 or image.ndim != 3 or image.shape[2] != 3:
+        return legacy, "legacy", "invalid_image_shape"
+    lab = cv2.cvtColor(image, cv2.COLOR_BGR2LAB)
+    if float(np.percentile(lab[..., 1], 98)) < 134.0:
+        return legacy, "legacy", "no_significant_pink_chroma"
+    improved = _ink_contrast_lab(image, pixels_per_mm)
+    # Guard against losing genuine very dark neutral waveform cores.
+    dark_core = lab[..., 0] < 70
+    dark_legacy = int(np.count_nonzero((legacy >= 48) & dark_core))
+    dark_lab = int(np.count_nonzero((improved >= 48) & dark_core))
+    if dark_legacy >= 100 and dark_lab < int(dark_legacy * 0.90):
+        return legacy, "legacy", "lab_dark_core_recall_guard"
+    return improved, "lab_chroma", None
+
+
+def _ink_contrast(image: np.ndarray, pixels_per_mm: float | None = 4.0) -> np.ndarray:
+    """Suppress pink/red grids and uneven shadows to isolate dark ECG ink."""
+    contrast, _, _ = _ink_contrast_with_meta(image, pixels_per_mm)
+    return contrast
 
 
 def _normalize_ink_for_ocr(crop: np.ndarray) -> np.ndarray:
@@ -2224,32 +2797,36 @@ def _parse_calibration(
     return speed, gain, float(min(max(speed_confs), max(gain_confs)))
 
 
-def digitize_lead_region(
-    image: np.ndarray,
-    region: LeadRegion,
-    *,
+def _build_waveform_cost_map(
+    crop_bgr: np.ndarray,
     pixels_per_mm: float,
-    paper_speed_mm_s: float,
-    gain_mm_per_mv: float,
-    baseline_y: float,
-    sampling_rate_hz: float = 500.0,
-) -> DigitizationResult:
-    """Trace a lead using shadow/grid separation and continuity tracking; never fabricate gaps."""
-    if pixels_per_mm <= 0 or paper_speed_mm_s <= 0 or gain_mm_per_mv <= 0:
-        raise ValueError("Grid pitch, paper speed, and gain must be positive.")
-    x0, x1 = region.x_start, region.x_end
-    y0, y1 = region.y_start, region.y_end
-    duration = max(0, x1 - x0) / (pixels_per_mm * paper_speed_mm_s)
-    if x1 <= x0 or y1 <= y0:
-        return DigitizationResult(None, 0.0, duration, (), "Invalid lead region bounds.")
-    crop_bgr = image[y0:y1, x0:x1]
-    if crop_bgr.size == 0:
-        return DigitizationResult(None, 0.0, duration, (), "Lead region is empty.")
+) -> tuple[np.ndarray, np.ndarray, float, str, str | None]:
+    """Build normalized waveform ink probability map using M1 Lab preprocessing.
 
-    contrast = _ink_contrast(crop_bgr, pixels_per_mm)
+    Returns ``(contrast, ink_prob, threshold, ink_method, ink_fallback_reason)``.
+    """
+    contrast, ink_method, ink_fallback_reason = _ink_contrast_with_meta(
+        crop_bgr, pixels_per_mm
+    )
     thresh = float(np.clip(np.percentile(contrast, 99) * 0.32, 42.0, 78.0))
+    span = max(thresh * 1.4, 20.0)
+    ink_prob = np.clip(
+        (contrast.astype(np.float32) - 0.55 * thresh) / span,
+        0.0,
+        1.0,
+    )
+    return contrast, ink_prob, thresh, ink_method, ink_fallback_reason
+
+
+def _trace_waveform_greedy(
+    contrast: np.ndarray,
+    thresh: float,
+    y0: int,
+    pixels_per_mm: float,
+) -> np.ndarray:
+    """Original greedy weighted-centroid column tracer (preserved as fallback)."""
     trace_mask = contrast >= thresh
-    pixel_y = np.full(x1 - x0, np.nan, dtype=np.float64)
+    pixel_y = np.full(trace_mask.shape[1], np.nan, dtype=np.float64)
     prev_y: float | None = None
     prev_col = -999
     max_step = max(12.0, pixels_per_mm * 10.0)
@@ -2280,10 +2857,240 @@ def digitize_lead_region(
         pixel_y[column] = chosen
         prev_y = chosen
         prev_col = column
+    return pixel_y
+
+
+def _trace_waveform_viterbi(
+    contrast: np.ndarray,
+    ink_prob: np.ndarray,
+    thresh: float,
+    y0: int,
+    baseline_y: float,
+    pixels_per_mm: float,
+) -> tuple[np.ndarray, dict[str, Any]]:
+    """Bounded-slope Viterbi DP ridge tracker over per-column ink candidates.
+
+    Preserves empty columns verbatim as NaN (never bridges or interpolates gaps)
+    and refines tall vertical QRS runs to preserve sharp R peaks and Q/S nadirs.
+    """
+    trace_mask = contrast >= thresh
+    n_cols = trace_mask.shape[1]
+    pixel_y = np.full(n_cols, np.nan, dtype=np.float64)
+    # Per active column: list of (centroid_y, seg_top_y, seg_bot_y, prob, mass, seg_height)
+    col_candidates: list[list[tuple[float, float, float, float, float, float]]] = []
+    active_cols: list[int] = []
+    for col in range(n_cols):
+        ys = np.flatnonzero(trace_mask[:, col])
+        if not ys.size:
+            continue
+        breaks = np.flatnonzero(np.diff(ys) > 2)
+        segments = np.split(ys, breaks + 1)
+        cands: list[tuple[float, float, float, float, float, float]] = []
+        for seg in segments:
+            seg_w = contrast[seg, col].astype(np.float64)
+            w_sum = float(seg_w.sum())
+            centroid = float(np.dot(seg + y0, seg_w) / max(w_sum, 1.0))
+            prob = float(np.max(ink_prob[seg, col]))
+            seg_top = float(seg[0] + y0)
+            seg_bot = float(seg[-1] + y0)
+            seg_h = float(seg[-1] - seg[0] + 1)
+            cands.append((centroid, seg_top, seg_bot, prob, w_sum, seg_h))
+        active_cols.append(col)
+        col_candidates.append(cands)
+
+    if not active_cols:
+        return pixel_y, {
+            "active_columns": 0,
+            "jump_count": 0,
+            "sharp_apex_refinements": 0,
+            "mean_ink_prob": 0.0,
+            "continuity_ratio": 0.0,
+        }
+
+    scale = max(float(pixels_per_mm), 1.0)
+    max_slope_px = max(18.0, scale * 12.0)
+    dp_costs: list[np.ndarray] = []
+    backptrs: list[np.ndarray] = []
+
+    def _unary_cost(cand: tuple[float, float, float, float, float, float]) -> float:
+        centroid, _, _, prob, w_sum, _ = cand
+        # Prefer strong, dense waveform strokes; gently discourage distant text/neighbor rows.
+        dist_mm = abs(centroid - baseline_y) / scale
+        baseline_prior = 0.025 * (dist_mm ** 1.35)
+        mass_bonus = 0.35 * float(np.log1p(w_sum)) / 4.0
+        return -2.4 * prob - mass_bonus + baseline_prior
+
+    first_u = np.asarray([_unary_cost(c) for c in col_candidates[0]], dtype=np.float64)
+    dp_costs.append(first_u)
+    backptrs.append(np.full(len(first_u), -1, dtype=np.int32))
+
+    for idx in range(1, len(active_cols)):
+        prev_col = active_cols[idx - 1]
+        cur_col = active_cols[idx]
+        dx = cur_col - prev_col
+        prev_cands = col_candidates[idx - 1]
+        cur_cands = col_candidates[idx]
+        prev_dp = dp_costs[-1]
+        cur_dp = np.empty(len(cur_cands), dtype=np.float64)
+        cur_bp = np.empty(len(cur_cands), dtype=np.int32)
+
+        for j, cand in enumerate(cur_cands):
+            u_j = _unary_cost(cand)
+            if dx > 1:
+                # After a genuine gap, restart gently from baseline without forcing
+                # continuity across the missing region.
+                best_prev = int(np.argmin(prev_dp))
+                cur_dp[j] = float(prev_dp[best_prev]) + u_j
+                cur_bp[j] = best_prev
+            else:
+                y_j = cand[0]
+                best_cost = float("inf")
+                best_prev = 0
+                for p, p_cand in enumerate(prev_cands):
+                    dy = abs(y_j - p_cand[0])
+                    trans = 0.22 * (min(dy, max_slope_px) / scale)
+                    if dy > max_slope_px:
+                        trans += 12.0 + 0.5 * ((dy - max_slope_px) / scale)
+                    cand_cost = float(prev_dp[p]) + trans
+                    if cand_cost < best_cost:
+                        best_cost = cand_cost
+                        best_prev = p
+                cur_dp[j] = best_cost + u_j
+                cur_bp[j] = best_prev
+        dp_costs.append(cur_dp)
+        backptrs.append(cur_bp)
+
+    # Backtrack optimal path across active columns only.
+    chosen_idx = np.empty(len(active_cols), dtype=np.int32)
+    chosen_idx[-1] = int(np.argmin(dp_costs[-1]))
+    for idx in range(len(active_cols) - 2, -1, -1):
+        chosen_idx[idx] = backptrs[idx + 1][chosen_idx[idx + 1]]
+
+    chosen_probs: list[float] = []
+    chosen_segs: list[tuple[int, tuple[float, float, float, float, float, float]]] = []
+    for idx, col in enumerate(active_cols):
+        cand = col_candidates[idx][int(chosen_idx[idx])]
+        pixel_y[col] = cand[0]
+        chosen_probs.append(cand[3])
+        chosen_segs.append((col, cand))
+
+    # Sharp QRS apex/nadir refinement: only refine true local centroid extrema
+    # on tall vertical runs so steep side-wall columns stay accurate while true
+    # R peaks and Q/S nadirs avoid centroid flattening. Never modifies NaN gaps.
+    tall_thresh = max(4.0, scale * 1.1)
+    centroids = [cand[0] for _, cand in chosen_segs]
+    sharp_refinements = 0
+    for idx, (col, cand) in enumerate(chosen_segs):
+        c_y, seg_top, seg_bot, _, _, seg_h = cand
+        if seg_h < tall_thresh:
+            continue
+        dist_top = abs(seg_top - baseline_y)
+        dist_bot = abs(seg_bot - baseline_y)
+        left_c = centroids[idx - 1] if idx > 0 and (col - active_cols[idx - 1] == 1) else baseline_y
+        right_c = (
+            centroids[idx + 1]
+            if idx < len(chosen_segs) - 1 and (active_cols[idx + 1] - col == 1)
+            else baseline_y
+        )
+        if dist_top > dist_bot + 1.0 and c_y <= left_c and c_y <= right_c:
+            # Verify this really is the tip of the vertical peak (not a flat shoulder).
+            if c_y < min(left_c, right_c) - 0.5 or (left_c > c_y + 1.0 or right_c > c_y + 1.0):
+                pixel_y[col] = seg_top
+                sharp_refinements += 1
+        elif dist_bot > dist_top + 1.0 and c_y >= left_c and c_y >= right_c:
+            if c_y > max(left_c, right_c) + 0.5 or (left_c < c_y - 1.0 or right_c < c_y - 1.0):
+                pixel_y[col] = seg_bot
+                sharp_refinements += 1
+
+    # Continuity metrics over adjacent traced columns.
+    jump_thresh = max(10.0, scale * 4.0)
+    steps = 0
+    jumps = 0
+    for idx in range(1, len(active_cols)):
+        if active_cols[idx] - active_cols[idx - 1] == 1:
+            steps += 1
+            if abs(pixel_y[active_cols[idx]] - pixel_y[active_cols[idx - 1]]) > jump_thresh:
+                jumps += 1
+    continuity = float((steps - jumps) / steps) if steps > 0 else 1.0
+    mean_ink_prob = float(np.mean(chosen_probs)) if chosen_probs else 0.0
+    return pixel_y, {
+        "active_columns": len(active_cols),
+        "jump_count": jumps,
+        "sharp_apex_refinements": sharp_refinements,
+        "mean_ink_prob": mean_ink_prob,
+        "continuity_ratio": continuity,
+    }
+
+
+def digitize_lead_region(
+    image: np.ndarray,
+    region: LeadRegion,
+    *,
+    pixels_per_mm: float,
+    paper_speed_mm_s: float,
+    gain_mm_per_mv: float,
+    baseline_y: float,
+    sampling_rate_hz: float = 500.0,
+    method: str = "viterbi",
+    local_grid_confidence: float | None = None,
+) -> DigitizationResult:
+    """Trace a lead using M1 ink separation and bounded-slope Viterbi DP tracking.
+
+    Preserves the legacy greedy centroid tracer as fallback and never fabricates
+    or interpolates across missing (NaN) waveform gaps.
+    """
+    import time
+
+    t_start = time.perf_counter()
+    if pixels_per_mm <= 0 or paper_speed_mm_s <= 0 or gain_mm_per_mv <= 0:
+        raise ValueError("Grid pitch, paper speed, and gain must be positive.")
+    x0, x1 = region.x_start, region.x_end
+    y0, y1 = region.y_start, region.y_end
+    duration = max(0, x1 - x0) / (pixels_per_mm * paper_speed_mm_s)
+    if x1 <= x0 or y1 <= y0:
+        return DigitizationResult(None, 0.0, duration, (), "Invalid lead region bounds.")
+    crop_bgr = image[y0:y1, x0:x1]
+    if crop_bgr.size == 0:
+        return DigitizationResult(None, 0.0, duration, (), "Lead region is empty.")
+
+    contrast, ink_prob, thresh, ink_method, ink_fallback = _build_waveform_cost_map(
+        crop_bgr, pixels_per_mm
+    )
+    extraction_method = method
+    fallback_reason: str | None = None
+    trace_meta: dict[str, Any] = {}
+
+    if method == "greedy":
+        pixel_y = _trace_waveform_greedy(contrast, thresh, y0, pixels_per_mm)
+        extraction_method = "greedy"
+    else:
+        try:
+            pixel_y, trace_meta = _trace_waveform_viterbi(
+                contrast, ink_prob, thresh, y0, baseline_y, pixels_per_mm
+            )
+            extraction_method = "viterbi_dp"
+        except Exception as exc:  # noqa: BLE001 - safe fallback to legacy greedy tracer
+            pixel_y = _trace_waveform_greedy(contrast, thresh, y0, pixels_per_mm)
+            extraction_method = "greedy_fallback"
+            fallback_reason = f"{type(exc).__name__}: {exc}"
+
     valid = np.isfinite(pixel_y)
     if not valid.any():
         return DigitizationResult(
-            None, 0.0, duration, (), "No waveform trace candidates were detected."
+            None,
+            0.0,
+            duration,
+            (),
+            "No waveform trace candidates were detected.",
+            extraction_method=extraction_method,
+            extraction_confidence=0.0,
+            diagnostics={
+                "ink_method": ink_method,
+                "ink_fallback_reason": ink_fallback,
+                "fallback_reason": fallback_reason,
+                "runtime_ms": round((time.perf_counter() - t_start) * 1000.0, 2),
+                "local_grid_confidence": local_grid_confidence,
+            },
         )
     valid_indices = np.flatnonzero(valid)
     first_col = int(valid_indices[0])
@@ -2308,6 +3115,46 @@ def digitize_lead_region(
         for group in groups
         if len(group) > 0
     )
+
+    if not trace_meta:
+        jump_thresh = max(10.0, pixels_per_mm * 4.0)
+        v_idx = np.flatnonzero(valid)
+        steps = 0
+        jumps = 0
+        for i in range(1, len(v_idx)):
+            if v_idx[i] - v_idx[i - 1] == 1:
+                steps += 1
+                if abs(pixel_y[v_idx[i]] - pixel_y[v_idx[i - 1]]) > jump_thresh:
+                    jumps += 1
+        continuity = float((steps - jumps) / steps) if steps > 0 else 1.0
+        trace_meta = {
+            "active_columns": int(valid.sum()),
+            "jump_count": jumps,
+            "sharp_apex_refinements": 0,
+            "mean_ink_prob": 0.75 if valid.any() else 0.0,
+            "continuity_ratio": continuity,
+        }
+
+    extraction_confidence = float(
+        np.clip(
+            0.45 * coverage
+            + 0.35 * float(trace_meta.get("mean_ink_prob", 0.0))
+            + 0.20 * float(trace_meta.get("continuity_ratio", 0.0)),
+            0.0,
+            1.0,
+        )
+    )
+    runtime_ms = round((time.perf_counter() - t_start) * 1000.0, 2)
+    diag: dict[str, Any] = {
+        "ink_method": ink_method,
+        "ink_fallback_reason": ink_fallback,
+        "fallback_reason": fallback_reason,
+        "runtime_ms": runtime_ms,
+        "gap_count": len(missing_segments),
+        "local_grid_confidence": local_grid_confidence,
+        **trace_meta,
+    }
+
     warning = None
     if valid.sum() < max(10, len(pixel_y) * 0.5):
         return DigitizationResult(
@@ -2316,6 +3163,9 @@ def digitize_lead_region(
             duration,
             missing_segments,
             "Fewer than half of the image columns contain a trace candidate.",
+            extraction_method=extraction_method,
+            extraction_confidence=extraction_confidence,
+            diagnostics=diag,
         )
 
     raw_trace_y = pixel_y.copy()
@@ -2329,6 +3179,9 @@ def digitize_lead_region(
             "Lead strip is too short to sample.",
             trace_x_start=x0,
             trace_pixel_y=raw_trace_y,
+            extraction_method=extraction_method,
+            extraction_confidence=extraction_confidence,
+            diagnostics=diag,
         )
     target_time = np.arange(sample_count, dtype=np.float64) / sampling_rate_hz
     target_x = x0 + target_time * paper_speed_mm_s * pixels_per_mm
@@ -2361,6 +3214,9 @@ def digitize_lead_region(
             "Fewer than half of the requested samples could be traced.",
             trace_x_start=x0,
             trace_pixel_y=raw_trace_y,
+            extraction_method=extraction_method,
+            extraction_confidence=extraction_confidence,
+            diagnostics=diag,
         )
     return DigitizationResult(
         signal_mv.astype(np.float64),
@@ -2370,19 +3226,100 @@ def digitize_lead_region(
         warning,
         trace_x_start=x0,
         trace_pixel_y=raw_trace_y,
+        extraction_method=extraction_method,
+        extraction_confidence=extraction_confidence,
+        diagnostics=diag,
     )
+
+
+def _detect_banner_excluded_rows(
+    bgr_roi: np.ndarray,
+    ink_mask: np.ndarray,
+    *,
+    y_offset: int,
+    full_height: int,
+    ocr_spans: Sequence[OCRSpan] = (),
+) -> np.ndarray:
+    """Identify header/footer printed-text banner rows inside ROI coordinates."""
+    roi_h, roi_w = ink_mask.shape[:2]
+    excluded = np.zeros(roi_h, dtype=bool)
+    if roi_h == 0 or roi_w == 0:
+        return excluded
+    top_limit = int(full_height * 0.21) - y_offset
+    bot_start = int(full_height * 0.93) - y_offset
+
+    # 1. Image-space text-line heuristic: printed metadata rows exhibit dense
+    #    horizontal dark->light->dark transitions AND short disconnected glyph runs,
+    #    unlike continuous ECG baselines (which span long horizontal runs).
+    transitions = np.count_nonzero(ink_mask[:, 1:] != ink_mask[:, :-1], axis=1)
+    min_text_transitions = max(18, int(round(roi_w * 0.016)))
+    row_density = ink_mask.mean(axis=1)
+    band_rows = np.zeros(roi_h, dtype=bool)
+    if top_limit > 0:
+        band_rows[: min(roi_h, top_limit)] = True
+    if bot_start < roi_h:
+        band_rows[max(0, bot_start) :] = True
+    text_like = np.zeros(roi_h, dtype=bool)
+    cand_indices = np.flatnonzero(
+        band_rows & (transitions >= min_text_transitions) & (row_density >= 0.012)
+    )
+    max_ecg_run_px = max(22, int(round(roi_w * 0.017)))
+    for r_idx in cand_indices:
+        row = ink_mask[r_idx]
+        nz = np.flatnonzero(row)
+        if nz.size == 0:
+            continue
+        x_span = float(nz[-1] - nz[0]) / float(roi_w)
+        padded = np.concatenate(([False], row, [False]))
+        starts = np.flatnonzero(padded[1:] & ~padded[:-1])
+        ends = np.flatnonzero(~padded[1:] & padded[:-1])
+        runs = ends - starts
+        if runs.size > 0 and int(np.max(runs)) < max_ecg_run_px and x_span < 0.85:
+            text_like[r_idx] = True
+    text_band = text_like & band_rows
+    if np.any(text_band):
+        dilate_h = max(7, int(round(full_height * 0.012)) | 1)
+        expanded = cv2.dilate(
+            text_band.astype(np.uint8).reshape(-1, 1),
+            np.ones((dilate_h, 1), dtype=np.uint8),
+        ).ravel() > 0
+        excluded |= (expanded & band_rows)
+
+    # 2. Metadata OCR-span exclusion inside top/bottom banner zones only.
+    for span in ocr_spans:
+        clean = span.text.strip()
+        if len(clean) < 4 or _normalize_lead_token(clean) is not None:
+            continue
+        sy0 = int(np.floor(span.box[1])) - y_offset - 4
+        sy1 = int(np.ceil(span.box[3])) - y_offset + 4
+        if sy1 <= 0 or sy0 >= roi_h:
+            continue
+        in_banner = (span.box[3] <= full_height * 0.22) or (span.box[1] >= full_height * 0.92)
+        if in_banner:
+            excluded[max(0, sy0) : min(roi_h, sy1)] = True
+    return excluded
 
 
 def _detect_waveform_row_baselines(
     image: np.ndarray,
     pixels_per_mm: float | None,
-) -> list[float]:
-    """Locate waveform rows, using image-relative windows when scale is unknown."""
+    *,
+    ocr_spans: Sequence[OCRSpan] = (),
+    return_meta: bool = False,
+) -> list[float] | tuple[list[float], dict[str, Any]]:
+    """Locate waveform rows, excluding printed header/footer banners with safe fallback."""
     h_img, w_img = image.shape[:2]
     y0, y1 = int(h_img * 0.06), int(h_img * 0.94)
     x0, x1 = int(w_img * 0.08), int(w_img * 0.94)
+    empty_meta = {
+        "method": "none",
+        "banner_rows_masked": 0,
+        "fallback_reason": "roi_too_small",
+        "legacy_count": 0,
+        "filtered_count": 0,
+    }
     if y1 <= y0 + 20 or x1 <= x0 + 40:
-        return []
+        return ([], empty_meta) if return_meta else []
     bgr_roi = image[y0:y1, x0:x1]
     contrast = _ink_contrast(bgr_roi, pixels_per_mm).astype(np.float32)
     max_ch = np.max(bgr_roi, axis=2).astype(np.float32)
@@ -2400,26 +3337,75 @@ def _detect_waveform_row_baselines(
     bgr_i = bgr_roi.astype(np.int16)
     is_pink = ((bgr_i[..., 2] - bgr_i[..., 1]) >= 12) & (max_ch >= bg_max * 0.58)
     thresh = float(np.clip(np.percentile(contrast, 99) * 0.36, 48.0, 85.0))
-    row_energy = ((contrast >= thresh) & (~is_pink)).mean(axis=1)
+    ink_mask = (contrast >= thresh) & (~is_pink)
+
     if pixels_per_mm is None:
-        # These are pixel-space grouping windows only. They do not establish paper scale.
         smooth_w = max(5, int(round(h_img * 0.008)) | 1)
         min_sep = max(12, int(round(h_img * 0.045)))
     else:
         smooth_w = max(5, int(round(pixels_per_mm * 2.5)) | 1)
         min_sep = max(12, int(round(pixels_per_mm * 10.0)))
     kernel = np.ones(smooth_w, dtype=np.float32) / float(smooth_w)
-    smoothed = np.convolve(row_energy, kernel, mode="same")
-    floor = max(0.025, float(np.max(smoothed)) * 0.24)
-    peaks: list[int] = []
-    for idx in range(1, len(smoothed) - 1):
-        if smoothed[idx] >= floor and smoothed[idx] >= smoothed[idx - 1] and smoothed[idx] >= smoothed[idx + 1]:
-            if peaks and idx - peaks[-1] < min_sep:
-                if smoothed[idx] > smoothed[peaks[-1]]:
-                    peaks[-1] = idx
-            else:
-                peaks.append(idx)
-    return [float(y0 + p) for p in peaks[:12]]
+
+    def _find_peaks(energy: np.ndarray) -> list[float]:
+        smoothed = np.convolve(energy, kernel, mode="same")
+        peak_max = float(np.max(smoothed)) if smoothed.size else 0.0
+        if peak_max <= 0.0:
+            return []
+        floor = max(0.025, peak_max * 0.24)
+        found: list[int] = []
+        for idx in range(1, len(smoothed) - 1):
+            if smoothed[idx] >= floor and smoothed[idx] >= smoothed[idx - 1] and smoothed[idx] >= smoothed[idx + 1]:
+                if found and idx - found[-1] < min_sep:
+                    if smoothed[idx] > smoothed[found[-1]]:
+                        found[-1] = idx
+                else:
+                    found.append(idx)
+        return [float(y0 + p) for p in found[:12]]
+
+    row_energy_legacy = ink_mask.mean(axis=1)
+    legacy_peaks = _find_peaks(row_energy_legacy)
+
+    banner_mask = _detect_banner_excluded_rows(
+        bgr_roi,
+        ink_mask,
+        y_offset=y0,
+        full_height=h_img,
+        ocr_spans=ocr_spans,
+    )
+    masked_count = int(np.count_nonzero(banner_mask))
+    if masked_count > 0:
+        row_energy_filtered = row_energy_legacy.copy()
+        row_energy_filtered[banner_mask] = 0.0
+        filtered_peaks = _find_peaks(row_energy_filtered)
+        if len(filtered_peaks) < 3 and len(legacy_peaks) >= 3:
+            chosen = legacy_peaks
+            meta = {
+                "method": "legacy_fallback",
+                "banner_rows_masked": masked_count,
+                "fallback_reason": "banner_exclusion_removed_too_many_rows",
+                "legacy_count": len(legacy_peaks),
+                "filtered_count": len(filtered_peaks),
+            }
+        else:
+            chosen = filtered_peaks
+            meta = {
+                "method": "banner_masked",
+                "banner_rows_masked": masked_count,
+                "fallback_reason": None,
+                "legacy_count": len(legacy_peaks),
+                "filtered_count": len(filtered_peaks),
+            }
+    else:
+        chosen = legacy_peaks
+        meta = {
+            "method": "legacy_no_banner",
+            "banner_rows_masked": 0,
+            "fallback_reason": None,
+            "legacy_count": len(legacy_peaks),
+            "filtered_count": len(legacy_peaks),
+        }
+    return (chosen, meta) if return_meta else chosen
 
 
 def _detect_layout_only_six_row_baselines(image: np.ndarray) -> list[float]:
@@ -3178,7 +4164,7 @@ def analyze_ecg_image(
 
     oriented, deskew_degrees = _estimate_and_deskew(
         oriented,
-        max_angle_deg=3.5 if boundary_corrected else 9.0,
+        max_angle_deg=9.0 if boundary_corrected else 35.0,
     )
     if abs(deskew_degrees) >= 0.45:
         page_spans = _run_ocr(oriented, max_side=1800)
@@ -3188,6 +4174,7 @@ def analyze_ecg_image(
     provisional_px_mm = grid.pixels_per_mm
     if (
         provisional_px_mm is None
+        and not grid.distortion_detected
         and grid.small_horizontal_px
         and grid.small_vertical_px
         and abs(grid.small_horizontal_px - grid.small_vertical_px)
@@ -3212,15 +4199,31 @@ def analyze_ecg_image(
         if grid.pixels_per_mm is None and not pulses
         else []
     )
-    ocr_baseline_rows = (
-        layout_only_baselines
-        if len(layout_only_baselines) == 6
-        else (
-            _detect_waveform_row_baselines(oriented, grid.pixels_per_mm or provisional_px_mm)
-            if len(row_pulses) < 6
-            else []
+    ocr_baseline_meta: dict[str, Any] = {
+        "method": "not_run",
+        "banner_rows_masked": 0,
+        "fallback_reason": None,
+        "legacy_count": 0,
+        "filtered_count": 0,
+    }
+    if len(layout_only_baselines) == 6:
+        ocr_baseline_rows = layout_only_baselines
+        ocr_baseline_meta = {
+            "method": "layout_only_six_row",
+            "banner_rows_masked": 0,
+            "fallback_reason": None,
+            "legacy_count": 6,
+            "filtered_count": 6,
+        }
+    elif len(row_pulses) < 6:
+        ocr_baseline_rows, ocr_baseline_meta = _detect_waveform_row_baselines(
+            oriented,
+            grid.pixels_per_mm or provisional_px_mm,
+            ocr_spans=page_spans,
+            return_meta=True,
         )
-    )
+    else:
+        ocr_baseline_rows = []
 
     extra_spans = (
         _ocr_label_columns(
@@ -3385,6 +4388,7 @@ def analyze_ecg_image(
                 paper_speed_mm_s=speed,
                 gain_mm_per_mv=gain,
                 baseline_y=region.baseline_y,
+                local_grid_confidence=grid.confidence,
             )
             durations[region.lead] = attempt.duration_seconds
             trace_confidences[region.lead] = attempt.pixel_coverage
@@ -3411,6 +4415,7 @@ def analyze_ecg_image(
                 paper_speed_mm_s=speed,
                 gain_mm_per_mv=gain,
                 baseline_y=r_region.baseline_y,
+                local_grid_confidence=grid.confidence,
             )
             rhythm_durations[r_region.lead] = attempt.duration_seconds
             trace_overlays[f"rhythm:{r_region.lead}"] = (
@@ -3537,6 +4542,45 @@ def analyze_ecg_image(
     # acquired ECG. Keep image-derived lead previews, but never form a model input.
     full_signal = None
 
+    ink_map_vis, ink_method, ink_fallback_reason = _ink_contrast_with_meta(
+        oriented, grid.pixels_per_mm or provisional_px_mm
+    )
+    ink_preview = _resize_overlay_preview(
+        cv2.cvtColor(np.clip(255 - ink_map_vis, 0, 255).astype(np.uint8), cv2.COLOR_GRAY2BGR)
+    )
+    local_grid_diag_full = detect_local_ecg_grid(oriented, build_overlay=True)
+    preprocessing_diagnostics: dict[str, Any] = {
+        "ink_method": ink_method,
+        "ink_fallback_reason": ink_fallback_reason,
+        "deskew_degrees": float(deskew_degrees),
+        "deskew_applied": bool(abs(deskew_degrees) >= 0.45),
+        "baseline_method": ocr_baseline_meta["method"],
+        "baseline_banner_rows_masked": int(ocr_baseline_meta["banner_rows_masked"]),
+        "baseline_fallback_reason": ocr_baseline_meta["fallback_reason"],
+        "baseline_rows_px": [round(float(y), 1) for y in waveform_baselines],
+        "grid_summary": {
+            "detected": bool(grid.detected),
+            "confidence": float(grid.confidence),
+            "pixels_per_mm": grid.pixels_per_mm,
+            "major_grid_px": grid.major_grid_px,
+            "horizontal_confidence": float(grid.horizontal_confidence),
+            "vertical_confidence": float(grid.vertical_confidence),
+            "failure_reason": grid.failure_reason,
+            "detector_method": grid.detector_method,
+            "distortion_detected": bool(grid.distortion_detected),
+            "local_accepted_tiles": int(grid.local_accepted_tiles),
+            "local_total_tiles": int(grid.local_total_tiles),
+            "local_spacing_cv": grid.local_spacing_cv,
+        },
+        "images": {
+            "original_image": _resize_overlay_preview(source),
+            "preprocessed_image": _resize_overlay_preview(oriented),
+            "waveform_ink": ink_preview,
+            "detected_regions": diagnostic_images["lead_regions"],
+            "local_grid_map": local_grid_diag_full.diagnostic_overlay,
+        },
+    }
+
     return ImageProcessingResult(
         original_image=original,
         enhanced_image=Image.fromarray(cv2.cvtColor(enhanced, cv2.COLOR_BGR2RGB)),
@@ -3580,4 +4624,5 @@ def analyze_ecg_image(
         deskew_degrees=deskew_degrees,
         candidate_pulses=detected_pulses,
         diagnostic_images=diagnostic_images,
+        preprocessing_diagnostics=preprocessing_diagnostics,
     )

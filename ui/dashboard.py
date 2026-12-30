@@ -1186,10 +1186,59 @@ def _assessment_status_text(assessment: dict[str, Any]) -> str:
     return "Inconclusive · insufficient data"
 
 
+_FRIENDLY_MODEL_NAMES: dict[str, str] = {
+    "cnn": "1D CNN",
+    "random_forest": "Random Forest",
+    "xgboost": "Baseline XGBoost",
+    "reliability_guided_xgboost_full": "Reliability-Guided XGBoost",
+}
+
+
+def _friendly_model_name(model_key: str) -> str:
+    return _FRIENDLY_MODEL_NAMES.get(model_key, model_key)
+
+
+def _model_threshold_results_frame(
+    model_evidence: list[dict[str, Any]],
+) -> pd.DataFrame:
+    classes = ("NORM", "MI", "STTC", "HYP", "CD")
+    by_model: dict[str, dict[str, str]] = {}
+    for row in model_evidence:
+        model_key = str(row.get("model", ""))
+        class_code = str(row.get("class_code", ""))
+        status = str(row.get("status", "Unavailable"))
+        if status not in ("Threshold met", "Below threshold", "Unavailable"):
+            status = "Unavailable"
+        by_model.setdefault(model_key, {})[class_code] = status
+
+    records = []
+    for model_key in MODEL_ORDER:
+        decisions = by_model.get(model_key, {})
+        record: dict[str, str] = {"Model": _friendly_model_name(model_key)}
+        for class_code in classes:
+            record[class_code] = decisions.get(class_code, "Unavailable")
+        records.append(record)
+    return pd.DataFrame(records, columns=["Model", *classes])
+
+
+def _reported_ecg_interpretation_text(printed_report: Any) -> str | None:
+    if printed_report is None:
+        return None
+    interpretation = getattr(printed_report, "printed_interpretation", None)
+    if interpretation is None:
+        return None
+    if getattr(interpretation, "status", None) != "extracted_unconfirmed":
+        return None
+    text = str(getattr(interpretation, "value", "") or "").strip()
+    return text or None
+
+
 def _render_clinical_findings(analysis: ECGAnalysis | None) -> None:
     assessment = _session_clinical_assessment(analysis)
     category = assessment["category"]
     patterns = assessment["detected_patterns"]
+    conflicts = assessment.get("conflicting_classes", [])
+    low_leads = assessment.get("reliability", {}).get("low_quality_leads", [])
 
     with st.container(border=True, key="clinical_findings"):
         st.subheader("Disease / abnormality status", anchor=False)
@@ -1197,7 +1246,17 @@ def _render_clinical_findings(analysis: ECGAnalysis | None) -> None:
 
         if patterns:
             for pattern in patterns:
+                support_count = pattern.get("supporting_model_count", 0)
+                valid_count = pattern.get("valid_model_count", len(MODEL_ORDER))
+                supporting_names = ", ".join(
+                    _friendly_model_name(name)
+                    for name in pattern.get("supporting_models", [])
+                )
                 st.markdown(f"**{pattern['title']}**")
+                st.caption(
+                    f"Flagged by {support_count}/{valid_count} models"
+                    + (f": {supporting_names}" if supporting_names else "")
+                )
                 st.write(pattern["may_indicate"])
                 st.caption(pattern["next_step"])
             if category == "Inconclusive":
@@ -1230,6 +1289,55 @@ def _render_clinical_findings(analysis: ECGAnalysis | None) -> None:
                 "Required model outputs are unavailable or invalid; no "
                 "abnormality status can be assigned."
             )
+
+        if conflicts:
+            conflict_lines = []
+            for conflict in conflicts:
+                class_code = conflict["class_code"]
+                pos_names = ", ".join(
+                    _friendly_model_name(name)
+                    for name in conflict.get("positive_models", [])
+                )
+                neg_names = ", ".join(
+                    _friendly_model_name(name)
+                    for name in conflict.get("negative_models", [])
+                )
+                conflict_lines.append(
+                    f"- **{class_code}** — Threshold met: {pos_names or 'None'} · "
+                    f"Below threshold: {neg_names or 'None'}"
+                )
+            st.markdown("**Model disagreement:**\n" + "\n".join(conflict_lines))
+
+        if category == "Inconclusive" and analysis is not None:
+            decision_reason = str(assessment.get("decision_reason") or "").strip()
+            if decision_reason:
+                st.caption(f"Inconclusive reason: {decision_reason}")
+            if low_leads:
+                st.caption(
+                    "Low-reliability lead(s) below the 0.50 caution boundary: "
+                    + ", ".join(str(lead) for lead in low_leads)
+                )
+
+        if analysis is not None and assessment.get("model_evidence"):
+            with st.expander("Per-model threshold results", expanded=False):
+                st.dataframe(
+                    _model_threshold_results_frame(assessment["model_evidence"]),
+                    hide_index=True,
+                    width="stretch",
+                    alt="Binary threshold-based prediction decisions for each model and class",
+                )
+                st.caption(
+                    "Each model uses its own saved threshold. Raw uncalibrated "
+                    "probabilities are not shown."
+                )
+
+        reported_findings = _reported_ecg_interpretation_text(
+            st.session_state.get("ecg_printed_report")
+        )
+        if reported_findings is not None:
+            st.markdown("**Reported ECG Findings**")
+            st.write(reported_findings)
+            st.caption("Reported interpretation · Pending verification")
 
         st.markdown(f"**Recommended next steps:** {assessment['follow_up_guidance']}")
         review_text = (
@@ -1435,6 +1543,52 @@ def _render_image_processing_results(
                             ov_img,
                             caption=ov_title,
                             alt=ov_alt,
+                            width="stretch",
+                        )
+
+    m1_diag = getattr(processing, "preprocessing_diagnostics", None)
+    if isinstance(m1_diag, dict) and m1_diag:
+        m1_images = m1_diag.get("images") or {}
+        grid_sum = m1_diag.get("grid_summary") or {}
+        with st.expander("Preprocessing & local grid diagnostics (M1/M2)", expanded=False):
+            st.caption(
+                f"Ink method: `{m1_diag.get('ink_method', 'unknown')}`"
+                + (
+                    f" (fallback: {m1_diag.get('ink_fallback_reason')})"
+                    if m1_diag.get("ink_fallback_reason")
+                    else ""
+                )
+                + f" · Deskew: `{m1_diag.get('deskew_degrees', 0.0):+.2f}°`"
+                + f" · Baseline method: `{m1_diag.get('baseline_method', 'unknown')}`"
+                + f" (banner rows masked: {m1_diag.get('baseline_banner_rows_masked', 0)})"
+                + f" · Grid: `{grid_sum.get('detected', False)}`"
+                + f" via `{grid_sum.get('detector_method', 'global')}`"
+                + f" (conf {grid_sum.get('confidence', 0.0):.0%}, "
+                + f"tiles {grid_sum.get('local_accepted_tiles', 0)}/{grid_sum.get('local_total_tiles', 0)}"
+                + (
+                    f", CV {grid_sum.get('local_spacing_cv'):.1%}"
+                    if grid_sum.get("local_spacing_cv") is not None
+                    else ""
+                )
+                + (", distortion detected" if grid_sum.get("distortion_detected") else "")
+                + ")"
+            )
+            preview_specs = (
+                ("Original image", "original_image"),
+                ("Preprocessed image", "preprocessed_image"),
+                ("Separated waveform ink", "waveform_ink"),
+                ("Detected waveform regions", "detected_regions"),
+                ("Local tile grid confidence map", "local_grid_map"),
+            )
+            cols = st.columns(2, gap="small")
+            for idx, (label, img_key) in enumerate(preview_specs):
+                preview_img = m1_images.get(img_key)
+                if preview_img is not None:
+                    with cols[idx % 2]:
+                        st.image(
+                            preview_img,
+                            caption=label,
+                            alt=label,
                             width="stretch",
                         )
 
@@ -1852,27 +2006,6 @@ def _render_image_clinical_summary(
                         with st.container(border=True):
                             st.metric(label, value)
                             st.caption("OCR-extracted · unverified printout value")
-
-        interpretation = printed_report.printed_interpretation
-        st.markdown("**Printed machine interpretation · OCR-extracted and unverified**")
-        if interpretation.status == "extracted_unconfirmed":
-            confidence = (
-                f" · OCR confidence {interpretation.confidence:.0%}"
-                if interpretation.confidence is not None
-                else ""
-            )
-            st.info(
-                f"{interpretation.value}{confidence}\n\n"
-                "This is unverified text read from the printed report."
-            )
-        else:
-            st.caption(
-                "Unavailable — "
-                + (
-                    interpretation.reason
-                    or "No interpretation text was confidently recognized."
-                )
-            )
 
     if analysis is not None:
         _render_hybrid_measurements(
