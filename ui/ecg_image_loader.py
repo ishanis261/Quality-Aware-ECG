@@ -14,6 +14,7 @@ import pypdfium2 as pdfium
 
 from deployment.inference_pipeline import MODEL_LEADS, validate_ecg_signal
 from ui.ecg_image_processing import (
+    DigitizationResult,
     ImageProcessingResult,
     LeadRegion,
     analyze_ecg_image,
@@ -63,6 +64,8 @@ class ImageInspection:
     calibration_pulse_count: int = 0
     lead_durations: dict[str, float] = field(default_factory=dict)
     lead_trace_confidences: dict[str, float] = field(default_factory=dict)
+    lead_extraction_confidences: dict[str, float] = field(default_factory=dict)
+    lead_processing_status: dict[str, str] = field(default_factory=dict)
     lead_missing_segments: dict[str, tuple[tuple[float, float], ...]] = field(
         default_factory=dict
     )
@@ -99,13 +102,15 @@ class ReconstructionResult:
         default_factory=dict
     )
     lead_digitization_warnings: dict[str, str] = field(default_factory=dict)
+    lead_digitizations: dict[str, DigitizationResult] = field(default_factory=dict)
+    lead_extraction_confidences: dict[str, float] = field(default_factory=dict)
     rhythm_waveforms: dict[str, np.ndarray] = field(default_factory=dict)
     rhythm_durations: dict[str, float] = field(default_factory=dict)
     digitization_method: str = (
-        "Grid-calibrated, illumination-normalized dark-ink tracing with continuity "
-        "tracking onto a 500-points/s display grid. These are image-derived samples, "
-        "not native ECG acquisition samples, and are not eligible for model inference. "
-        "Samples crossing any unobserved image column remain missing."
+        "Illumination-normalized ink tracing with bounded-slope Viterbi tracking. "
+        "Raw lead coordinates remain available in pixels; time samples and mV values "
+        "are produced only from confirmed scale, paper speed, and gain. Image-derived "
+        "samples are not native ECG acquisition samples. Unobserved columns remain missing."
     )
 
 
@@ -300,6 +305,11 @@ def _inspection_from_result(result: ImageProcessingResult) -> ImageInspection:
         calibration_pulse_count=len(result.calibration_pulses),
         lead_durations=dict(result.lead_durations),
         lead_trace_confidences=dict(result.lead_trace_confidences),
+        lead_extraction_confidences=dict(result.lead_extraction_confidences),
+        lead_processing_status={
+            lead: trace.processing_status
+            for lead, trace in result.lead_digitizations.items()
+        },
         lead_missing_segments=dict(result.lead_missing_segments),
         lead_digitization_warnings=dict(result.lead_digitization_warnings),
         detected_layout=result.detected_layout,
@@ -341,7 +351,7 @@ def process_ecg_image_page(
         result.ocr_confidence,
         inspection.grid_confidence,
         result.calibration_confidence,
-        *result.lead_trace_confidences.values(),
+        *result.lead_extraction_confidences.values(),
     )
     confidence = min(confidence_values, default=0.0)
     signal = result.reconstructed_signal
@@ -376,7 +386,7 @@ def process_ecg_image_page(
             )
         if len(result.lead_waveforms) < len(MODEL_LEADS):
             reasons.append(
-                f"only {len(result.lead_waveforms)} of 12 lead strips were digitized"
+                f"only {len(result.lead_waveforms)} of 12 lead strips have calibrated time and voltage samples"
             )
         short_durations = [
             duration
@@ -450,6 +460,8 @@ def process_ecg_image_page(
         lead_trace_confidences=dict(result.lead_trace_confidences),
         lead_missing_segments=dict(result.lead_missing_segments),
         lead_digitization_warnings=dict(result.lead_digitization_warnings),
+        lead_digitizations=dict(result.lead_digitizations),
+        lead_extraction_confidences=dict(result.lead_extraction_confidences),
         rhythm_waveforms=dict(result.rhythm_waveforms or {}),
         rhythm_durations=dict(result.rhythm_durations or {}),
     )
@@ -530,6 +542,8 @@ def inspection_as_dict(inspection: ImageInspection) -> dict[str, Any]:
         "grid_failure_reason": inspection.grid_failure_reason,
         "lead_durations_seconds": inspection.lead_durations,
         "lead_trace_confidences": inspection.lead_trace_confidences,
+        "lead_extraction_confidences": inspection.lead_extraction_confidences,
+        "lead_processing_status": inspection.lead_processing_status,
         "lead_missing_segments_seconds": inspection.lead_missing_segments,
         "lead_digitization_warnings": inspection.lead_digitization_warnings,
         "rhythm_strips": list(inspection.rhythm_strips),

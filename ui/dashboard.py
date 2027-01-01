@@ -79,6 +79,8 @@ from ui.lead_wise_image_analysis import (
     lead_wise_analysis_as_dict,
     lead_wise_beat_frame,
     lead_wise_table_frame,
+    m4_delineation_beat_frame,
+    m4_delineation_table_frame,
 )
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -1872,6 +1874,19 @@ def _render_lead_wise_image_analysis(
             width="stretch",
             alt="Image-derived per-lead research measurements across all 12 leads",
         )
+        if lead_wise.waveform_delineation is not None:
+            st.markdown("**M4 PQRST delineation and interval estimates**")
+            st.caption(
+                "Image-derived research estimates use each lead's verified calibration. "
+                "J+60/J+80 values are ST research estimates; these results are separate "
+                "from native model inference and printed OCR values."
+            )
+            st.dataframe(
+                m4_delineation_table_frame(lead_wise.waveform_delineation),
+                hide_index=True,
+                width="stretch",
+                alt="M4 per-lead PQRST, PR, QRS, QT, QTc, and ST estimate summary",
+            )
         digitized_leads = [item for item in lead_wise.leads if item.signal_mv is not None]
         if digitized_leads:
             st.markdown("**Per-lead waveform previews and beat-level details**")
@@ -1885,7 +1900,28 @@ def _render_lead_wise_image_analysis(
                         st.info(item.reason)
                     for warning in item.warnings:
                         st.warning(warning)
-                    time_axis = np.arange(item.signal_mv.size, dtype=np.float64) / lead_wise.sampling_rate_hz
+                    m4_item = None
+                    if lead_wise.waveform_delineation is not None:
+                        m4_item = next(
+                            (
+                                lead_result
+                                for lead_result in lead_wise.waveform_delineation.leads
+                                if lead_result.lead == item.lead
+                            ),
+                            None,
+                        )
+                    lead_sampling_rate_hz = lead_wise.sampling_rate_hz
+                    if m4_item is not None:
+                        try:
+                            candidate_fs = float(m4_item.sampling_rate_hz)
+                        except (TypeError, ValueError, OverflowError):
+                            candidate_fs = float("nan")
+                        if np.isfinite(candidate_fs) and candidate_fs > 0.0:
+                            lead_sampling_rate_hz = candidate_fs
+                    time_axis = (
+                        np.arange(item.signal_mv.size, dtype=np.float64)
+                        / lead_sampling_rate_hz
+                    )
                     fig = go.Figure(
                         go.Scatter(
                             x=time_axis,
@@ -1927,6 +1963,44 @@ def _render_lead_wise_image_analysis(
                             width="stretch",
                             alt=f"Beat-level research measurements for lead {item.display_name}",
                         )
+                    if lead_wise.waveform_delineation is not None:
+                        if m4_item is not None:
+                            def metadata_text(value: Any) -> str:
+                                try:
+                                    number = float(value)
+                                except (TypeError, ValueError, OverflowError):
+                                    return "unavailable"
+                                return f"{number:g}" if np.isfinite(number) else "unavailable"
+
+                            confidence_label = (
+                                f"{float(m4_item.extraction_confidence):.2f}"
+                                if metadata_text(m4_item.extraction_confidence) != "unavailable"
+                                else "unavailable"
+                            )
+                            st.caption(
+                                "M4 per-lead calibration: "
+                                f"{m4_item.calibration_status}; "
+                                f"{metadata_text(m4_item.sampling_rate_hz)} Hz; "
+                                f"{metadata_text(m4_item.pixels_per_mm)} px/mm; "
+                                f"{metadata_text(m4_item.paper_speed_mm_s)} mm/s; "
+                                f"{metadata_text(m4_item.gain_mm_per_mv)} mm/mV; "
+                                f"M3 trace confidence {confidence_label} "
+                                "(not a landmark probability)."
+                            )
+                            if m4_item.reason:
+                                st.info(m4_item.reason)
+                            if m4_item.beats:
+                                st.dataframe(
+                                    m4_delineation_beat_frame(m4_item),
+                                    hide_index=True,
+                                    width="stretch",
+                                    alt=(
+                                        "M4 original sample indices, timestamps, landmarks, "
+                                        f"and interval statuses for lead {item.display_name}"
+                                    ),
+                                )
+                            for warning in m4_item.warnings:
+                                st.warning(warning)
         else:
             st.caption(
                 "No digitized lead waveforms are available for preview. "

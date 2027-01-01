@@ -566,6 +566,19 @@ class ECGImageDocumentTests(unittest.TestCase):
         self.assertIsNone(processing.reconstruction.signal)
         self.assertEqual(processing.reconstruction.lead_waveforms, {})
         self.assertEqual(processing.inspection.inferred_leads, ())
+        self.assertEqual(set(processing.reconstruction.lead_digitizations), set(MODEL_LEADS))
+        self.assertEqual(set(processing.inspection.lead_processing_status), set(MODEL_LEADS))
+        for lead, trace in processing.reconstruction.lead_digitizations.items():
+            self.assertIsNone(trace.signal_mv)
+            if trace.region is None:
+                self.assertEqual(trace.processing_status, "failed")
+                self.assertIn("region was not detected", trace.warning)
+            else:
+                self.assertEqual(trace.region.lead, lead)
+                self.assertIsNotNone(trace.trace_pixel_x)
+                self.assertIsNotNone(trace.trace_pixel_y)
+                self.assertEqual(trace.calibration_status, "unavailable")
+                self.assertEqual(trace.processing_status, "pixel_domain")
 
     def test_individual_regions_survive_unconfirmed_layout_without_filling_missing_leads(self) -> None:
         width, height = 1600, 1100
@@ -613,6 +626,22 @@ class ECGImageDocumentTests(unittest.TestCase):
         self.assertTrue(processing.inspection.calibration_confirmed)
         self.assertIsNone(processing.reconstruction.signal)
         self.assertEqual(set(processing.reconstruction.lead_waveforms), set(MODEL_LEADS))
+        self.assertEqual(tuple(processing.reconstruction.lead_waveforms), MODEL_LEADS)
+        self.assertEqual(set(processing.reconstruction.lead_digitizations), set(MODEL_LEADS))
+        self.assertEqual(tuple(processing.reconstruction.lead_digitizations), MODEL_LEADS)
+        self.assertEqual(set(processing.reconstruction.lead_extraction_confidences), set(MODEL_LEADS))
+        self.assertEqual(set(processing.inspection.lead_processing_status), set(MODEL_LEADS))
+        for lead, trace in processing.reconstruction.lead_digitizations.items():
+            self.assertEqual(trace.region.lead, lead)
+            self.assertEqual(trace.calibration_status, "calibrated")
+            self.assertEqual(
+                trace.calibration_confidence,
+                processing.inspection.calibration_confidence,
+            )
+            self.assertIn(trace.processing_status, {"success", "partial"})
+            self.assertGreater(trace.extraction_confidence, 0.0)
+            self.assertIsNotNone(trace.trace_pixel_x)
+            self.assertIsNotNone(trace.trace_pixel_y)
         self.assertIn(
             "native 500 Hz acquisition",
             processing.reconstruction.reason or "",
@@ -926,14 +955,14 @@ class ECGImageDocumentTests(unittest.TestCase):
 
         app.sidebar.radio(key="dashboard_navigation").set_value("Signal Quality").run()
         self.assertFalse(app.exception, [item.message for item in app.exception])
-        self.assertIn("Incomplete", [m.value for m in app.metric])
+        self.assertIn("Limited \u00b7 incomplete reconstruction", [m.value for m in app.metric])
 
         app.sidebar.radio(key="dashboard_navigation").set_value("Clinical Summary").run()
         self.assertFalse(app.exception, [item.message for item in app.exception])
         self.assertTrue(
             any(
-                "complete validated waveform is not available" in item.value.lower()
-                for item in app.info
+                "image-derived per-lead waveform measurements" in item.value.lower()
+                for item in app.caption
             )
         )
 

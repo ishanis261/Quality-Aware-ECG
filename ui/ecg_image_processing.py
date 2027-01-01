@@ -128,6 +128,17 @@ class DigitizationResult:
     extraction_method: str = "greedy"
     extraction_confidence: float = 0.0
     diagnostics: Mapping[str, Any] | None = field(default=None, compare=False)
+    region: LeadRegion | None = None
+    trace_pixel_x: np.ndarray | None = None
+    signal_pixels: np.ndarray | None = None
+    signal_mv_per_column: np.ndarray | None = None
+    sampling_rate_hz: float | None = None
+    pixels_per_mm: float | None = None
+    paper_speed_mm_s: float | None = None
+    gain_mm_per_mv: float | None = None
+    calibration_confidence: float | None = None
+    calibration_status: str = "unavailable"
+    processing_status: str = "failed"
 
 
 @dataclass(frozen=True)
@@ -169,6 +180,8 @@ class ImageProcessingResult:
     diagnostic_images: Mapping[str, Image.Image] = None  # type: ignore[assignment]
     printed_measurements: Mapping[str, Mapping[str, Any]] = field(default_factory=dict)
     preprocessing_diagnostics: Mapping[str, Any] = field(default_factory=dict)
+    lead_digitizations: Mapping[str, DigitizationResult] = field(default_factory=dict)
+    lead_extraction_confidences: Mapping[str, float] = field(default_factory=dict)
 
 
 _LEAD_CANONICAL = {
@@ -2905,6 +2918,8 @@ def _trace_waveform_viterbi(
             "sharp_apex_refinements": 0,
             "mean_ink_prob": 0.0,
             "continuity_ratio": 0.0,
+            "ambiguous_columns": 0,
+            "ambiguous_column_fraction": 0.0,
         }
 
     scale = max(float(pixels_per_mm), 1.0)
@@ -3013,12 +3028,15 @@ def _trace_waveform_viterbi(
                 jumps += 1
     continuity = float((steps - jumps) / steps) if steps > 0 else 1.0
     mean_ink_prob = float(np.mean(chosen_probs)) if chosen_probs else 0.0
+    ambiguous_columns = sum(len(candidates) > 1 for candidates in col_candidates)
     return pixel_y, {
         "active_columns": len(active_cols),
         "jump_count": jumps,
         "sharp_apex_refinements": sharp_refinements,
         "mean_ink_prob": mean_ink_prob,
         "continuity_ratio": continuity,
+        "ambiguous_columns": ambiguous_columns,
+        "ambiguous_column_fraction": float(ambiguous_columns / max(len(active_cols), 1)),
     }
 
 
@@ -3026,64 +3044,164 @@ def digitize_lead_region(
     image: np.ndarray,
     region: LeadRegion,
     *,
-    pixels_per_mm: float,
-    paper_speed_mm_s: float,
-    gain_mm_per_mv: float,
-    baseline_y: float,
+    pixels_per_mm: float | None = None,
+    paper_speed_mm_s: float | None = None,
+    gain_mm_per_mv: float | None = None,
+    calibration_confidence: float | None = None,
+    calibration_verified: bool | None = None,
+    baseline_y: float | None = None,
     sampling_rate_hz: float = 500.0,
     method: str = "viterbi",
     local_grid_confidence: float | None = None,
 ) -> DigitizationResult:
-    """Trace a lead using M1 ink separation and bounded-slope Viterbi DP tracking.
+    """Trace one lead and retain pixel coordinates without physical calibration.
 
-    Preserves the legacy greedy centroid tracer as fallback and never fabricates
-    or interpolates across missing (NaN) waveform gaps.
+    Physical time and voltage units require explicit calibration values and a
+    verified calibration state. When calibration confidence is omitted, explicit
+    values supplied directly by a caller are treated as confirmed inputs.
     """
     import time
 
     t_start = time.perf_counter()
-    if pixels_per_mm <= 0 or paper_speed_mm_s <= 0 or gain_mm_per_mv <= 0:
-        raise ValueError("Grid pitch, paper speed, and gain must be positive.")
-    x0, x1 = region.x_start, region.x_end
-    y0, y1 = region.y_start, region.y_end
-    duration = max(0, x1 - x0) / (pixels_per_mm * paper_speed_mm_s)
-    if x1 <= x0 or y1 <= y0:
-        return DigitizationResult(None, 0.0, duration, (), "Invalid lead region bounds.")
-    crop_bgr = image[y0:y1, x0:x1]
+    for name, value in (
+        ("pixels_per_mm", pixels_per_mm),
+        ("paper_speed_mm_s", paper_speed_mm_s),
+        ("gain_mm_per_mv", gain_mm_per_mv),
+        ("calibration_confidence", calibration_confidence),
+        ("sampling_rate_hz", sampling_rate_hz),
+    ):
+        if value is not None and (not np.isfinite(value) or value <= 0.0):
+            if name == "calibration_confidence" and value == 0.0:
+                continue
+            raise ValueError(f"{name} must be finite and positive when provided.")
+    if calibration_confidence is not None and not 0.0 <= calibration_confidence <= 1.0:
+        raise ValueError("calibration_confidence must be between 0 and 1.")
+    if method not in {"viterbi", "greedy"}:
+        raise ValueError("method must be 'viterbi' or 'greedy'.")
+
+    has_text_calibration = paper_speed_mm_s is not None or gain_mm_per_mv is not None
+    confidence_is_sufficient = (
+        not has_text_calibration
+        or calibration_confidence is None
+        or calibration_confidence >= 0.8
+    )
+    calibration_is_verified = confidence_is_sufficient and (
+        calibration_verified is None or bool(calibration_verified)
+    )
+    calibrated_time = (
+        calibration_is_verified
+        and pixels_per_mm is not None
+        and paper_speed_mm_s is not None
+    )
+    calibrated_voltage = (
+        calibration_is_verified
+        and pixels_per_mm is not None
+        and gain_mm_per_mv is not None
+    )
+    fully_calibrated = calibrated_time and gain_mm_per_mv is not None
+    known_calibration = any(
+        value is not None for value in (pixels_per_mm, paper_speed_mm_s, gain_mm_per_mv)
+    )
+    calibration_status = (
+        "unverified"
+        if known_calibration and not calibration_is_verified
+        else "calibrated"
+        if fully_calibrated
+        else "partial"
+        if known_calibration
+        else "unavailable"
+    )
+    scale = float(pixels_per_mm) if pixels_per_mm is not None else 1.0
+    baseline = float(region.baseline_y if baseline_y is None else baseline_y)
+    x0, x1 = int(region.x_start), int(region.x_end)
+    y0, y1 = int(region.y_start), int(region.y_end)
+    duration = (
+        max(0, x1 - x0) / (scale * float(paper_speed_mm_s))
+        if calibrated_time
+        else 0.0
+    )
+
+    def result(
+        *,
+        warning: str | None,
+        coverage: float = 0.0,
+        missing_segments: tuple[tuple[float, float], ...] = (),
+        trace_start: int = 0,
+        trace_y: np.ndarray | None = None,
+        trace_x: np.ndarray | None = None,
+        signal_mv: np.ndarray | None = None,
+        signal_pixels: np.ndarray | None = None,
+        signal_mv_per_column: np.ndarray | None = None,
+        confidence: float = 0.0,
+        diagnostics: Mapping[str, Any] | None = None,
+        status: str = "failed",
+        sampling_rate: float | None = None,
+        result_duration: float | None = None,
+        extraction_method: str = method,
+    ) -> DigitizationResult:
+        return DigitizationResult(
+            signal_mv=signal_mv,
+            pixel_coverage=coverage,
+            duration_seconds=duration if result_duration is None else result_duration,
+            missing_segments_seconds=missing_segments,
+            warning=warning,
+            trace_x_start=trace_start,
+            trace_pixel_y=trace_y,
+            extraction_method=extraction_method,
+            extraction_confidence=confidence,
+            diagnostics=diagnostics,
+            region=region,
+            trace_pixel_x=trace_x,
+            signal_pixels=signal_pixels,
+            signal_mv_per_column=signal_mv_per_column,
+            sampling_rate_hz=sampling_rate,
+            pixels_per_mm=pixels_per_mm,
+            paper_speed_mm_s=paper_speed_mm_s,
+            gain_mm_per_mv=gain_mm_per_mv,
+            calibration_confidence=calibration_confidence,
+            calibration_status=calibration_status,
+            processing_status=status,
+        )
+
+    image_array = np.asarray(image)
+    if image_array.ndim not in (2, 3) or image_array.shape[0] == 0 or image_array.shape[1] == 0:
+        return result(warning="ECG image is empty or has an unsupported shape.")
+    if not np.isfinite(baseline):
+        return result(warning="Lead baseline is not finite.")
+    image_height, image_width = image_array.shape[:2]
+    if (
+        x0 < 0 or y0 < 0 or x1 > image_width or y1 > image_height
+        or x1 <= x0 or y1 <= y0
+    ):
+        return result(warning="Invalid lead region bounds; region is empty or outside the image.")
+    crop_bgr = image_array[y0:y1, x0:x1]
     if crop_bgr.size == 0:
-        return DigitizationResult(None, 0.0, duration, (), "Lead region is empty.")
+        return result(warning="Lead region is empty.")
 
     contrast, ink_prob, thresh, ink_method, ink_fallback = _build_waveform_cost_map(
-        crop_bgr, pixels_per_mm
+        crop_bgr, scale
     )
     extraction_method = method
     fallback_reason: str | None = None
     trace_meta: dict[str, Any] = {}
-
     if method == "greedy":
-        pixel_y = _trace_waveform_greedy(contrast, thresh, y0, pixels_per_mm)
-        extraction_method = "greedy"
+        pixel_y = _trace_waveform_greedy(contrast, thresh, y0, scale)
     else:
         try:
             pixel_y, trace_meta = _trace_waveform_viterbi(
-                contrast, ink_prob, thresh, y0, baseline_y, pixels_per_mm
+                contrast, ink_prob, thresh, y0, baseline, scale
             )
             extraction_method = "viterbi_dp"
-        except Exception as exc:  # noqa: BLE001 - safe fallback to legacy greedy tracer
-            pixel_y = _trace_waveform_greedy(contrast, thresh, y0, pixels_per_mm)
+        except Exception as exc:  # noqa: BLE001 - retain the legacy tracer as a safe fallback
+            pixel_y = _trace_waveform_greedy(contrast, thresh, y0, scale)
             extraction_method = "greedy_fallback"
             fallback_reason = f"{type(exc).__name__}: {exc}"
 
     valid = np.isfinite(pixel_y)
     if not valid.any():
-        return DigitizationResult(
-            None,
-            0.0,
-            duration,
-            (),
-            "No waveform trace candidates were detected.",
+        return result(
+            warning="No waveform trace candidates were detected.",
             extraction_method=extraction_method,
-            extraction_confidence=0.0,
             diagnostics={
                 "ink_method": ink_method,
                 "ink_fallback_reason": ink_fallback,
@@ -3092,145 +3210,221 @@ def digitize_lead_region(
                 "local_grid_confidence": local_grid_confidence,
             },
         )
+
     valid_indices = np.flatnonzero(valid)
-    first_col = int(valid_indices[0])
-    last_col = int(valid_indices[-1])
-    # Trim leading/trailing blank margin columns outside the observed trace span.
-    pixel_y = pixel_y[first_col : last_col + 1]
-    x0 = x0 + first_col
-    x1 = x0 + len(pixel_y)
-    duration = len(pixel_y) / (pixels_per_mm * paper_speed_mm_s)
+    first_col, last_col = int(valid_indices[0]), int(valid_indices[-1])
+    pixel_y = pixel_y[first_col:last_col + 1]
+    x0 += first_col
+    duration = len(pixel_y) / (scale * float(paper_speed_mm_s)) if calibrated_time else 0.0
     valid = np.isfinite(pixel_y)
     coverage = float(valid.mean())
     missing = np.flatnonzero(~valid)
-    groups = []
-    if missing.size:
-        group_breaks = np.flatnonzero(np.diff(missing) > 1)
-        groups = np.split(missing, group_breaks + 1)
-    missing_segments = tuple(
-        (
-            float(group[0] / (pixels_per_mm * paper_speed_mm_s)),
-            float((group[-1] + 1) / (pixels_per_mm * paper_speed_mm_s)),
-        )
+    groups = (
+        np.split(missing, np.flatnonzero(np.diff(missing) > 1) + 1)
+        if missing.size
+        else []
+    )
+    missing_pixel_ranges = tuple(
+        (int(x0 + group[0]), int(x0 + group[-1] + 1))
         for group in groups
         if len(group) > 0
     )
+    missing_segments = (
+        tuple(
+            (
+                float(group[0] / (scale * float(paper_speed_mm_s))),
+                float((group[-1] + 1) / (scale * float(paper_speed_mm_s))),
+            )
+            for group in groups
+            if len(group) > 0
+        )
+        if calibrated_time
+        else ()
+    )
 
-    if not trace_meta:
-        jump_thresh = max(10.0, pixels_per_mm * 4.0)
-        v_idx = np.flatnonzero(valid)
-        steps = 0
-        jumps = 0
-        for i in range(1, len(v_idx)):
-            if v_idx[i] - v_idx[i - 1] == 1:
-                steps += 1
-                if abs(pixel_y[v_idx[i]] - pixel_y[v_idx[i - 1]]) > jump_thresh:
-                    jumps += 1
-        continuity = float((steps - jumps) / steps) if steps > 0 else 1.0
+    if method == "greedy" or not trace_meta:
+        jump_thresh = max(10.0, scale * 4.0)
+        valid_indices = np.flatnonzero(valid)
+        steps = sum(valid_indices[i] - valid_indices[i - 1] == 1 for i in range(1, len(valid_indices)))
+        jumps = sum(
+            valid_indices[i] - valid_indices[i - 1] == 1
+            and abs(pixel_y[valid_indices[i]] - pixel_y[valid_indices[i - 1]]) > jump_thresh
+            for i in range(1, len(valid_indices))
+        )
         trace_meta = {
             "active_columns": int(valid.sum()),
-            "jump_count": jumps,
+            "jump_count": int(jumps),
             "sharp_apex_refinements": 0,
-            "mean_ink_prob": 0.75 if valid.any() else 0.0,
-            "continuity_ratio": continuity,
+            "mean_ink_prob": 0.75,
+            "continuity_ratio": float((steps - jumps) / steps) if steps else 1.0,
+            "ambiguous_columns": 0,
+            "ambiguous_column_fraction": 0.0,
         }
 
-    extraction_confidence = float(
-        np.clip(
-            0.45 * coverage
-            + 0.35 * float(trace_meta.get("mean_ink_prob", 0.0))
-            + 0.20 * float(trace_meta.get("continuity_ratio", 0.0)),
-            0.0,
-            1.0,
-        )
-    )
+    clarity = 1.0 - float(trace_meta.get("ambiguous_column_fraction", 0.0))
+    extraction_confidence = float(np.clip(
+        0.42 * coverage
+        + 0.33 * float(trace_meta.get("mean_ink_prob", 0.0))
+        + 0.15 * float(trace_meta.get("continuity_ratio", 0.0))
+        + 0.10 * clarity,
+        0.0,
+        1.0,
+    ))
     runtime_ms = round((time.perf_counter() - t_start) * 1000.0, 2)
-    diag: dict[str, Any] = {
+    diagnostics: dict[str, Any] = {
         "ink_method": ink_method,
         "ink_fallback_reason": ink_fallback,
         "fallback_reason": fallback_reason,
         "runtime_ms": runtime_ms,
-        "gap_count": len(missing_segments),
+        "gap_count": len(missing_pixel_ranges),
+        "missing_segments_pixels": missing_pixel_ranges,
         "local_grid_confidence": local_grid_confidence,
+        "calibration_status": calibration_status,
+        "calibration_confidence": calibration_confidence,
+        "trace_coordinate_units": "pixels",
+        "signal_pixel_units": "baseline-relative pixels",
+        "time_units": "seconds" if calibrated_time else None,
+        "amplitude_units": "mV" if calibrated_voltage else "baseline-relative pixels",
+        "signal_to_threshold_ratio": float(
+            np.mean(contrast[np.isfinite(contrast)]) / max(thresh, 1.0)
+        ),
         **trace_meta,
     }
-
+    trace_y = pixel_y.copy()
+    trace_x = np.arange(x0, x0 + len(trace_y), dtype=np.int32)
+    signal_pixels = baseline - trace_y
+    finite_trace = np.isfinite(trace_y)
+    selected_rows = np.clip(
+        np.rint(trace_y[finite_trace] - y0).astype(np.int64),
+        0,
+        contrast.shape[0] - 1,
+    )
+    selected_columns = np.flatnonzero(finite_trace)
+    selected_contrast = contrast[selected_rows, selected_columns]
+    background_contrast = contrast[contrast < thresh]
+    if background_contrast.size:
+        background_median = float(np.median(background_contrast))
+        background_noise = float(
+            1.4826 * np.median(np.abs(background_contrast - background_median))
+        )
+    else:
+        background_noise = 0.0
+    contrast_snr = float(np.mean(selected_contrast) / max(background_noise, 1.0))
+    diagnostics["background_contrast_mad"] = background_noise
+    diagnostics["contrast_snr_ratio"] = contrast_snr
+    enough_columns = int(valid.sum()) >= max(10, len(pixel_y) * 0.5)
     warning = None
-    if valid.sum() < max(10, len(pixel_y) * 0.5):
-        return DigitizationResult(
-            None,
-            coverage,
-            duration,
-            missing_segments,
-            "Fewer than half of the image columns contain a trace candidate.",
+    if not enough_columns:
+        warning = "Fewer than half of the image columns contain a trace candidate; confidence is low."
+    if extraction_confidence < 0.55:
+        text = f"Low extraction confidence ({extraction_confidence:.0%}); inspect the trace before use."
+        warning = f"{warning} {text}".strip() if warning else text
+
+    if not calibrated_time:
+        text = (
+            "Pixel-domain trace remains ordered by image columns; verified pixels/mm and paper speed "
+            "are required for time sampling."
+        )
+        if not calibrated_voltage:
+            text += " Verified pixels/mm and gain are also required for mV conversion."
+        warning = f"{warning} {text}".strip() if warning else text
+        return result(
+            warning=warning,
+            coverage=coverage,
+            trace_start=x0,
+            trace_y=trace_y,
+            trace_x=trace_x,
+            signal_pixels=signal_pixels,
+            signal_mv_per_column=(
+                signal_pixels / (scale * float(gain_mm_per_mv))
+                if calibrated_voltage
+                else None
+            ),
+            confidence=extraction_confidence,
+            diagnostics=diagnostics,
+            status=(
+                "low_confidence"
+                if not enough_columns or extraction_confidence < 0.55
+                else "partial" if calibrated_voltage
+                else "pixel_domain"
+            ),
             extraction_method=extraction_method,
-            extraction_confidence=extraction_confidence,
-            diagnostics=diag,
         )
 
-    raw_trace_y = pixel_y.copy()
-    sample_count = int(np.floor(duration * sampling_rate_hz))
+    sample_count = int(np.floor(duration * float(sampling_rate_hz)))
     if sample_count < 2:
-        return DigitizationResult(
-            None,
-            coverage,
-            duration,
-            missing_segments,
-            "Lead strip is too short to sample.",
-            trace_x_start=x0,
-            trace_pixel_y=raw_trace_y,
+        return result(
+            warning="Lead strip is too short to sample at the requested rate.",
+            coverage=coverage,
+            trace_start=x0,
+            trace_y=trace_y,
+            trace_x=trace_x,
+            signal_pixels=signal_pixels,
+            confidence=extraction_confidence,
+            diagnostics=diagnostics,
+            status="partial",
             extraction_method=extraction_method,
-            extraction_confidence=extraction_confidence,
-            diagnostics=diag,
+            result_duration=duration,
         )
-    target_time = np.arange(sample_count, dtype=np.float64) / sampling_rate_hz
-    target_x = x0 + target_time * paper_speed_mm_s * pixels_per_mm
-    native_columns = target_x - x0
-    left_columns = np.floor(native_columns).astype(np.int64)
-    right_columns = np.ceil(native_columns).astype(np.int64)
-    right_columns = np.clip(right_columns, 0, len(pixel_y) - 1)
-    left_columns = np.clip(left_columns, 0, len(pixel_y) - 1)
-    left_y = pixel_y[left_columns]
-    right_y = pixel_y[right_columns]
+    native_columns = np.arange(sample_count, dtype=np.float64) * (
+        float(paper_speed_mm_s) * scale / float(sampling_rate_hz)
+    )
+    left_columns = np.clip(np.floor(native_columns).astype(np.int64), 0, len(pixel_y) - 1)
+    right_columns = np.clip(np.ceil(native_columns).astype(np.int64), 0, len(pixel_y) - 1)
+    left_y, right_y = pixel_y[left_columns], pixel_y[right_columns]
     can_interpolate = np.isfinite(left_y) & np.isfinite(right_y)
-    trace_y = np.full(sample_count, np.nan, dtype=np.float64)
+    sample_trace_y = np.full(sample_count, np.nan, dtype=np.float64)
     fraction = native_columns - left_columns
-    trace_y[can_interpolate] = (
+    sample_trace_y[can_interpolate] = (
         left_y[can_interpolate] * (1.0 - fraction[can_interpolate])
         + right_y[can_interpolate] * fraction[can_interpolate]
     )
-    signal_mv = (baseline_y - trace_y) / (pixels_per_mm * gain_mm_per_mv)
-    if missing_segments:
-        warning = (
-            f"{len(missing_segments)} waveform gap(s) remain missing; "
-            "samples crossing any unobserved image column were not interpolated."
-        )
-    if np.isfinite(signal_mv).sum() < sample_count * 0.5:
-        return DigitizationResult(
-            None,
-            coverage,
-            duration,
-            missing_segments,
-            "Fewer than half of the requested samples could be traced.",
-            trace_x_start=x0,
-            trace_pixel_y=raw_trace_y,
-            extraction_method=extraction_method,
-            extraction_confidence=extraction_confidence,
-            diagnostics=diag,
-        )
-    return DigitizationResult(
-        signal_mv.astype(np.float64),
-        coverage,
-        duration,
-        missing_segments,
-        warning,
-        trace_x_start=x0,
-        trace_pixel_y=raw_trace_y,
-        extraction_method=extraction_method,
-        extraction_confidence=extraction_confidence,
-        diagnostics=diag,
+    sample_signal_pixels = baseline - sample_trace_y
+    signal_mv = (
+        sample_signal_pixels / (scale * float(gain_mm_per_mv))
+        if calibrated_voltage
+        else None
     )
-
+    if not calibrated_voltage:
+        text = "Time-sampled pixel amplitudes are available; mV conversion is unavailable because gain was not verified."
+        warning = f"{warning} {text}".strip() if warning else text
+    if missing_segments:
+        text = (
+            f"{len(missing_segments)} waveform gap(s) remain missing; samples crossing "
+            "unobserved image columns were not interpolated."
+        )
+        warning = f"{warning} {text}".strip() if warning else text
+    finite_count = int(np.isfinite(sample_signal_pixels).sum())
+    if finite_count < sample_count * 0.5:
+        text = "Fewer than half of the requested samples could be traced."
+        warning = f"{warning} {text}".strip() if warning else text
+        status = "low_confidence"
+    elif extraction_confidence < 0.55:
+        status = "low_confidence"
+    elif missing_segments or not calibrated_voltage:
+        status = "partial"
+    else:
+        status = "success"
+    return result(
+        warning=warning,
+        coverage=coverage,
+        missing_segments=missing_segments,
+        trace_start=x0,
+        trace_y=trace_y,
+        trace_x=trace_x,
+        signal_mv=(
+            signal_mv.astype(np.float64)
+            if signal_mv is not None and status != "low_confidence"
+            else None
+        ),
+        signal_pixels=sample_signal_pixels,
+        confidence=extraction_confidence,
+        diagnostics=diagnostics,
+        status=status,
+        sampling_rate=float(sampling_rate_hz),
+        result_duration=duration,
+        extraction_method=extraction_method,
+    )
 
 def _detect_banner_excluded_rows(
     bgr_roi: np.ndarray,
@@ -4369,6 +4563,8 @@ def analyze_ecg_image(
     waveforms: dict[str, np.ndarray] = {}
     durations: dict[str, float] = {}
     trace_confidences: dict[str, float] = {}
+    extraction_confidences: dict[str, float] = {}
+    digitizations: dict[str, DigitizationResult] = {}
     missing_segments: dict[str, tuple[tuple[float, float], ...]] = {}
     digitization_warnings: dict[str, str] = {}
     rhythm_waveforms: dict[str, np.ndarray] = {}
@@ -4378,8 +4574,12 @@ def analyze_ecg_image(
     ] = {}
     trace_starts: dict[str, int] = {}
 
-    if grid.pixels_per_mm and speed and gain is not None:
-        px_mm_speed = float(grid.pixels_per_mm * speed)
+    if regions:
+        px_mm_speed = (
+            float(grid.pixels_per_mm * speed)
+            if grid.pixels_per_mm is not None and speed is not None
+            else None
+        )
         for region in regions:
             attempt = digitize_lead_region(
                 oriented,
@@ -4387,11 +4587,16 @@ def analyze_ecg_image(
                 pixels_per_mm=grid.pixels_per_mm,
                 paper_speed_mm_s=speed,
                 gain_mm_per_mv=gain,
+                calibration_confidence=calibration_confidence,
+                calibration_verified=grid.detected,
                 baseline_y=region.baseline_y,
-                local_grid_confidence=grid.confidence,
+                local_grid_confidence=grid.confidence if grid.detected else None,
             )
-            durations[region.lead] = attempt.duration_seconds
+            digitizations[region.lead] = attempt
+            if grid.pixels_per_mm is not None and speed is not None:
+                durations[region.lead] = attempt.duration_seconds
             trace_confidences[region.lead] = attempt.pixel_coverage
+            extraction_confidences[region.lead] = attempt.extraction_confidence
             trace_starts[region.lead] = attempt.trace_x_start
             missing_segments[region.lead] = attempt.missing_segments_seconds
             trace_overlays[region.lead] = (
@@ -4414,8 +4619,10 @@ def analyze_ecg_image(
                 pixels_per_mm=grid.pixels_per_mm,
                 paper_speed_mm_s=speed,
                 gain_mm_per_mv=gain,
+                calibration_confidence=calibration_confidence,
+                calibration_verified=grid.detected,
                 baseline_y=r_region.baseline_y,
-                local_grid_confidence=grid.confidence,
+                local_grid_confidence=grid.confidence if grid.detected else None,
             )
             rhythm_durations[r_region.lead] = attempt.duration_seconds
             trace_overlays[f"rhythm:{r_region.lead}"] = (
@@ -4428,6 +4635,58 @@ def analyze_ecg_image(
             )
             if attempt.signal_mv is not None:
                 rhythm_waveforms[r_region.lead] = attempt.signal_mv
+
+    # Keep a structured entry for every canonical lead even when OCR/layout
+    # detection could not supply its region. Missing leads are explicit failures,
+    # never omitted or assigned a synthetic region.
+    calibration_values = (grid.pixels_per_mm, speed, gain)
+    known_calibration = any(value is not None for value in calibration_values)
+    has_text_calibration = speed is not None or gain is not None
+    calibration_is_verified = (
+        grid.detected
+        and (
+            not has_text_calibration
+            or calibration_confidence >= 0.8
+        )
+    )
+    calibration_status = (
+        "unverified"
+        if known_calibration and not calibration_is_verified
+        else "calibrated"
+        if all(value is not None for value in calibration_values)
+        else "partial"
+        if known_calibration
+        else "unavailable"
+    )
+    for lead in MODEL_LEADS:
+        if lead in digitizations:
+            continue
+        warning = f"{lead}: lead region was not detected; no waveform trace was attempted."
+        digitizations[lead] = DigitizationResult(
+            signal_mv=None,
+            pixel_coverage=0.0,
+            duration_seconds=0.0,
+            missing_segments_seconds=(),
+            warning=warning,
+            extraction_method="not_run",
+            extraction_confidence=0.0,
+            diagnostics={
+                "reason": "lead_region_not_detected",
+                "calibration_status": calibration_status,
+                "trace_coordinate_units": "pixels",
+            },
+            region=None,
+            pixels_per_mm=grid.pixels_per_mm,
+            paper_speed_mm_s=speed,
+            gain_mm_per_mv=gain,
+            calibration_confidence=calibration_confidence,
+            calibration_status=calibration_status,
+            processing_status="failed",
+        )
+        trace_confidences[lead] = 0.0
+        extraction_confidences[lead] = 0.0
+        missing_segments[lead] = ()
+        digitization_warnings[lead] = warning
 
     diagnostic_images = _build_diagnostic_images(
         oriented,
@@ -4481,7 +4740,7 @@ def analyze_ecg_image(
         )
     if len(waveforms) != 12:
         warnings.append(
-            f"Digitized waveform coverage is available for {len(waveforms)} of all twelve standard leads."
+            f"Calibrated mV waveform samples are available for {len(waveforms)} of all twelve standard leads."
         )
     for lead, gaps in missing_segments.items():
         if gaps:
@@ -4581,6 +4840,9 @@ def analyze_ecg_image(
         },
     }
 
+    def _canonical_lead_order(values: Mapping[str, Any]) -> dict[str, Any]:
+        return {lead: values[lead] for lead in MODEL_LEADS if lead in values}
+
     return ImageProcessingResult(
         original_image=original,
         enhanced_image=Image.fromarray(cv2.cvtColor(enhanced, cv2.COLOR_BGR2RGB)),
@@ -4598,24 +4860,24 @@ def analyze_ecg_image(
             lead for lead in MODEL_LEADS if lead in explicit_by_lead
         ),
         inferred_leads=tuple(lead for lead in MODEL_LEADS if lead in inferred),
-        lead_confidences=lead_confidences,
+        lead_confidences=_canonical_lead_order(lead_confidences),
         paper_speed_mm_s=speed,
         gain_mm_per_mv=gain,
         calibration_confidence=calibration_confidence,
         grid=grid,
         calibration_pulses=pulses,
         lead_regions=tuple(regions + rhythm_regions),
-        lead_waveforms=waveforms,
-        lead_durations=durations,
-        lead_trace_confidences=trace_confidences,
-        lead_missing_segments=missing_segments,
-        lead_digitization_warnings=digitization_warnings,
+        lead_waveforms=_canonical_lead_order(waveforms),
+        lead_durations=_canonical_lead_order(durations),
+        lead_trace_confidences=_canonical_lead_order(trace_confidences),
+        lead_missing_segments=_canonical_lead_order(missing_segments),
+        lead_digitization_warnings=_canonical_lead_order(digitization_warnings),
         reconstructed_signal=full_signal,
         warnings=tuple(warnings),
         boundary_corrected=boundary_corrected,
         detected_layout=detected_layout,
-        explicit_lead_confidences=explicit_by_lead,
-        inferred_lead_confidences=inferred_by_lead,
+        explicit_lead_confidences=_canonical_lead_order(explicit_by_lead),
+        inferred_lead_confidences=_canonical_lead_order(inferred_by_lead),
         printed_measurements=_parse_printed_measurements(page_spans),
         rhythm_strips=tuple(r.lead for r in rhythm_regions),
         rhythm_durations=rhythm_durations,
@@ -4625,4 +4887,6 @@ def analyze_ecg_image(
         candidate_pulses=detected_pulses,
         diagnostic_images=diagnostic_images,
         preprocessing_diagnostics=preprocessing_diagnostics,
+        lead_digitizations=_canonical_lead_order(digitizations),
+        lead_extraction_confidences=_canonical_lead_order(extraction_confidences),
     )

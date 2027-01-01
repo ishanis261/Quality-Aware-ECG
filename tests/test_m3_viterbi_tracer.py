@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 import unittest
 
@@ -9,6 +10,7 @@ import cv2
 import numpy as np
 from PIL import Image, ImageDraw
 
+from deployment.inference_pipeline import MODEL_LEADS
 from ui.ecg_image_processing import (
     LeadRegion,
     detect_ecg_grid,
@@ -33,6 +35,8 @@ def _render_lead_strip(
     gap_cols: tuple[int, int] | None = None,
     overlapping_text: bool = False,
     neighbor_distractor: bool = False,
+    trace_width: int = 2,
+    trace_color: tuple[int, int, int] = (10, 10, 10),
     seed: int = 42,
 ) -> tuple[np.ndarray, LeadRegion, np.ndarray, float]:
     """Return ``(bgr, region, gt_y_per_col, baseline_y)`` for a controlled lead strip."""
@@ -69,7 +73,7 @@ def _render_lead_strip(
     # Draw waveform (leaving genuine blank gap if requested)
     if gap_cols is None:
         pts = list(zip(xs.astype(int).tolist(), np.round(gt_y).astype(int).tolist()))
-        draw.line(pts, fill=(10, 10, 10), width=2)
+        draw.line(pts, fill=trace_color, width=trace_width)
     else:
         g0, g1 = gap_cols
         mask_l = xs < (x0 + g0)
@@ -77,7 +81,7 @@ def _render_lead_strip(
         for m in (mask_l, mask_r):
             if int(m.sum()) >= 2:
                 pts = list(zip(xs[m].astype(int).tolist(), np.round(gt_y[m]).astype(int).tolist()))
-                draw.line(pts, fill=(10, 10, 10), width=2)
+                draw.line(pts, fill=trace_color, width=trace_width)
 
     if overlapping_text:
         draw.text((x0 + 180, int(baseline_y - 90)), "ARTIFACT DISTRACTOR TEXT 12345", fill=(10, 10, 10))
@@ -226,6 +230,166 @@ class M3ViterbiTracerTests(unittest.TestCase):
         gm = _evaluate_trace(g_res, gt_y, region)
         vm = _evaluate_trace(v_res, gt_y, region)
         self.assertLessEqual(vm["mae_px"], gm["mae_px"] + 1.0)
+
+    def test_all_twelve_leads_are_traced_independently(self) -> None:
+        bgr, base_region, _, baseline = _render_lead_strip()
+        results = {}
+        for lead in MODEL_LEADS:
+            region = replace(base_region, lead=lead)
+            results[lead] = digitize_lead_region(
+                bgr,
+                region,
+                pixels_per_mm=4.0,
+                paper_speed_mm_s=25.0,
+                gain_mm_per_mv=10.0,
+                baseline_y=baseline,
+            )
+
+        self.assertEqual(tuple(results), MODEL_LEADS)
+        for lead, result in results.items():
+            with self.subTest(lead=lead):
+                self.assertIsNotNone(result.signal_mv)
+                self.assertEqual(result.region.lead, lead)
+                self.assertEqual(result.processing_status, "success")
+                self.assertEqual(result.calibration_status, "calibrated")
+                self.assertEqual(len(result.trace_pixel_x), len(result.trace_pixel_y))
+                self.assertTrue(np.all(np.diff(result.trace_pixel_x) == 1))
+
+    def test_uncalibrated_pixel_domain_keeps_trace_and_withholds_physical_units(self) -> None:
+        bgr, region, _, baseline = _render_lead_strip()
+        result = digitize_lead_region(bgr, region, baseline_y=baseline)
+
+        self.assertIsNone(result.signal_mv)
+        self.assertIsNone(result.sampling_rate_hz)
+        self.assertEqual(result.calibration_status, "unavailable")
+        self.assertEqual(result.processing_status, "pixel_domain")
+        self.assertIsNotNone(result.signal_pixels)
+        self.assertIsNotNone(result.trace_pixel_x)
+        self.assertTrue(np.all(np.diff(result.trace_pixel_x) == 1))
+        self.assertIn("pixel-domain", result.warning.lower())
+
+    def test_vertical_calibration_can_return_mv_without_claiming_time_samples(self) -> None:
+        bgr, region, _, baseline = _render_lead_strip()
+        result = digitize_lead_region(
+            bgr,
+            region,
+            pixels_per_mm=4.0,
+            gain_mm_per_mv=10.0,
+            baseline_y=baseline,
+        )
+
+        self.assertIsNone(result.signal_mv)
+        self.assertIsNone(result.sampling_rate_hz)
+        self.assertIsNotNone(result.signal_mv_per_column)
+        self.assertEqual(result.calibration_status, "partial")
+        self.assertTrue(np.nanmax(result.signal_mv_per_column) > 0.8)
+
+    def test_calibrated_conversion_preserves_polarity_and_sampling_order(self) -> None:
+        bgr, region, ground_truth_y, baseline = _render_lead_strip(amplitude_mv=1.2)
+        result = digitize_lead_region(
+            bgr,
+            region,
+            pixels_per_mm=4.0,
+            paper_speed_mm_s=25.0,
+            gain_mm_per_mv=10.0,
+            calibration_confidence=0.93,
+            baseline_y=baseline,
+        )
+
+        self.assertIsNotNone(result.signal_mv)
+        self.assertEqual(result.sampling_rate_hz, 500.0)
+        expected_peak_mv = float((baseline - np.min(ground_truth_y)) / (4.0 * 10.0))
+        self.assertAlmostEqual(float(np.nanmax(result.signal_mv)), expected_peak_mv, delta=0.10)
+        self.assertGreater(float(np.nanmax(result.signal_mv)), abs(float(np.nanmin(result.signal_mv))))
+        self.assertEqual(len(result.signal_mv), int(result.duration_seconds * 500.0))
+        self.assertEqual(result.pixels_per_mm, 4.0)
+        self.assertEqual(result.paper_speed_mm_s, 25.0)
+        self.assertEqual(result.gain_mm_per_mv, 10.0)
+        self.assertEqual(result.calibration_confidence, 0.93)
+
+    def test_unverified_calibration_stays_in_pixel_domain(self) -> None:
+        bgr, region, _, baseline = _render_lead_strip()
+        result = digitize_lead_region(
+            bgr,
+            region,
+            pixels_per_mm=4.0,
+            paper_speed_mm_s=25.0,
+            gain_mm_per_mv=10.0,
+            calibration_confidence=0.62,
+            baseline_y=baseline,
+        )
+
+        self.assertIsNone(result.signal_mv)
+        self.assertIsNone(result.sampling_rate_hz)
+        self.assertEqual(result.calibration_status, "unverified")
+        self.assertEqual(result.processing_status, "pixel_domain")
+        self.assertIsNotNone(result.signal_pixels)
+        self.assertIn("verified pixels/mm and paper speed", result.warning.lower())
+
+    def test_thin_thick_and_low_contrast_traces_remain_extractable(self) -> None:
+        cases = (
+            ("thin", {"trace_width": 1}),
+            ("thick", {"trace_width": 5}),
+            ("low_contrast", {"trace_color": (95, 95, 95)}),
+        )
+        for label, options in cases:
+            bgr, region, ground_truth, baseline = _render_lead_strip(**options)
+            result = digitize_lead_region(
+                bgr,
+                region,
+                pixels_per_mm=4.0,
+                paper_speed_mm_s=25.0,
+                gain_mm_per_mv=10.0,
+                baseline_y=baseline,
+            )
+            with self.subTest(trace=label):
+                self.assertIsNotNone(result.trace_pixel_y)
+                self.assertGreater(result.pixel_coverage, 0.85)
+                self.assertLess(_evaluate_trace(result, ground_truth, region)["mae_px"], 4.0)
+
+    def test_invalid_regions_and_empty_waveforms_fail_with_status(self) -> None:
+        bgr, region, _, baseline = _render_lead_strip()
+        invalid = replace(region, x_start=-1)
+        invalid_result = digitize_lead_region(
+            bgr,
+            invalid,
+            pixels_per_mm=4.0,
+            paper_speed_mm_s=25.0,
+            gain_mm_per_mv=10.0,
+            baseline_y=baseline,
+        )
+        self.assertEqual(invalid_result.processing_status, "failed")
+        self.assertIn("bounds", invalid_result.warning.lower())
+
+        blank = np.full_like(bgr, 255)
+        blank_result = digitize_lead_region(
+            blank,
+            region,
+            pixels_per_mm=4.0,
+            paper_speed_mm_s=25.0,
+            gain_mm_per_mv=10.0,
+            baseline_y=baseline,
+        )
+        self.assertEqual(blank_result.processing_status, "failed")
+        self.assertEqual(blank_result.extraction_confidence, 0.0)
+        self.assertIsNone(blank_result.signal_mv)
+
+    def test_broken_segments_report_ambiguity_and_keep_nan_gaps(self) -> None:
+        bgr, region, _, baseline = _render_lead_strip(gap_cols=(260, 340))
+        result = digitize_lead_region(
+            bgr,
+            region,
+            pixels_per_mm=4.0,
+            paper_speed_mm_s=25.0,
+            gain_mm_per_mv=10.0,
+            baseline_y=baseline,
+        )
+
+        self.assertEqual(result.processing_status, "partial")
+        self.assertEqual(len(result.missing_segments_seconds), 1)
+        self.assertTrue(np.isnan(result.signal_mv).any())
+        self.assertIn("missing_segments_pixels", result.diagnostics)
+        self.assertGreaterEqual(result.diagnostics["ambiguous_columns"], 0)
 
 
 if __name__ == "__main__":
