@@ -352,6 +352,9 @@ def _best_pattern_match(
     )
 
 
+_REPEATED_CHAR_RUN_PATTERN = re.compile(r"(.)\1\1")
+
+
 def _is_interpretation_candidate(
     span: OCRSpan,
     image_height: int | None,
@@ -366,6 +369,12 @@ def _is_interpretation_candidate(
         return False
     if _INTERP_NOISE_PATTERN.match(text):
         return False
+    # Reject single-token waveform/grid OCR hallucinations (e.g., "MOYYY", "LLL").
+    if not re.search(r"\s", text):
+        if _REPEATED_CHAR_RUN_PATTERN.search(text):
+            return False
+        if float(span.confidence) < 0.75:
+            return False
     in_banner_source = span.source in {"printed-header", "printed-footer", "metadata-header", "metadata-footer"}
     if not in_banner_source and image_height:
         cy = (span.box[1] + span.box[3]) / 2.0

@@ -115,6 +115,31 @@ class ECGImageReportTests(unittest.TestCase):
         self.assertEqual(report.printed_interpretation.value, "Unavailable")
         self.assertEqual(report.printed_interpretation.status, "unavailable")
 
+    def test_single_token_waveform_hallucinations_are_not_treated_as_interpretation(self) -> None:
+        spans = (
+            OCRSpan("MOYYY", 0.60, (1033.9, 132.9, 1200.0, 182.6), "metadata-header"),
+            OCRSpan("LLL", 0.90, (813.6, 120.0, 1097.5, 160.0), "metadata-header"),
+            OCRSpan("ZXQWV", 0.62, (900.0, 40.0, 1060.0, 72.0), "printed-header"),
+        )
+        report = parse_printed_ecg_report(spans, image_height=1024)
+        self.assertEqual(report.printed_interpretation.status, "unavailable")
+        self.assertEqual(report.printed_interpretation.value, "Unavailable")
+
+        # High-confidence standalone word and multi-word interpretations remain accepted.
+        valid_single = parse_printed_ecg_report(
+            (OCRSpan("Borderline", 0.92, (900.0, 40.0, 1060.0, 72.0), "printed-header"),),
+            image_height=1024,
+        )
+        self.assertEqual(valid_single.printed_interpretation.status, "extracted_unconfirmed")
+        self.assertEqual(valid_single.printed_interpretation.value, "Borderline")
+
+        valid_multi = parse_printed_ecg_report(
+            (OCRSpan("Sinus tachycardia", 0.60, (900.0, 40.0, 1180.0, 72.0), "printed-header"),),
+            image_height=1024,
+        )
+        self.assertEqual(valid_multi.printed_interpretation.status, "extracted_unconfirmed")
+        self.assertEqual(valid_multi.printed_interpretation.value, "Sinus tachycardia")
+
     def test_targeted_banner_ocr_reads_printed_ecg_image(self) -> None:
         img = Image.new("RGB", (1536, 1024), (255, 250, 250))
         draw = ImageDraw.Draw(img)
@@ -204,8 +229,10 @@ class ECGImageReportTests(unittest.TestCase):
 
         warning_text = "\n".join(item.value for item in app_match.warning)
         self.assertEqual(warning_text, "")
+        # Phase 10C removed the redundant blue st.info OCR box; printed interpretation
+        # is rendered inside the Disease / abnormality status card via _render_clinical_findings.
         info_text = "\n".join(item.value for item in app_match.info)
-        self.assertIn("Sinus tachycardia", info_text)
+        self.assertEqual(info_text, "")
         self.assertEqual(len(app_match.get("plotly_chart")), 1)
 
 

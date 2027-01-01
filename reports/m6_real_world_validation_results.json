@@ -1,0 +1,236 @@
+{
+  "total_entries": 2,
+  "tier_counts": {
+    "real_uncalibrated_no_reference": 2
+  },
+  "calibrated_with_reference_count": 0,
+  "real_world_accuracy_established": false,
+  "real_world_accuracy_status": "NOT ESTABLISHED \u2014 0 calibrated de-identified real-world ECG images with ground-truth reference waveforms/measurements are currently available in the workspace.",
+  "safety_pass_count": 2,
+  "safety_fail_count": 0,
+  "failure_tag_counts": {
+    "uncalibrated": {
+      "count": 2,
+      "grid_detected": 0,
+      "calibration_confirmed": 0,
+      "safety_passed": 2
+    },
+    "low_grid_periodicity": {
+      "count": 2,
+      "grid_detected": 0,
+      "calibration_confirmed": 0,
+      "safety_passed": 2
+    },
+    "missing_calibration_pulse": {
+      "count": 2,
+      "grid_detected": 0,
+      "calibration_confirmed": 0,
+      "safety_passed": 2
+    },
+    "split_ocr_punctuation": {
+      "count": 1,
+      "grid_detected": 0,
+      "calibration_confirmed": 0,
+      "safety_passed": 1
+    }
+  },
+  "results": [
+    {
+      "entry_id": "ecg_details",
+      "image_path": "tests/real_ecg_photos/ecg_details.png",
+      "data_tier": "real_uncalibrated_no_reference",
+      "sha256_actual": "F31C7EFDA149B4DFAA28C39E41D77753BEB78F13B8BE3C967803E781E6DF6A62",
+      "sha256_matched": true,
+      "file_size_bytes": 3266225,
+      "dimensions_wh": [
+        1536,
+        1024
+      ],
+      "color_mode": "RGB",
+      "orientation_degrees": 0,
+      "deskew_degrees": 0.0,
+      "failure_tags": [
+        "uncalibrated",
+        "low_grid_periodicity",
+        "missing_calibration_pulse",
+        "split_ocr_punctuation"
+      ],
+      "lead_detection": {
+        "explicit_leads": [
+          "AVR",
+          "AVL",
+          "AVF",
+          "V1",
+          "V2",
+          "V3",
+          "V4",
+          "V5",
+          "V6"
+        ],
+        "inferred_leads": [],
+        "explicit_count": 9,
+        "inferred_count": 0,
+        "detected_layout": "6x2",
+        "expected_lead_count": null,
+        "recall": null,
+        "precision": null,
+        "missing_expected_leads": [],
+        "unexpected_leads": [],
+        "layout_matched": null
+      },
+      "calibration": {
+        "grid_detected": false,
+        "grid_confidence": 0.08559755763221903,
+        "grid_distortion_fraction": 0.003472523862514142,
+        "grid_failure_reason": "low grid periodicity score (16% < 45%)",
+        "calibration_confirmed": false,
+        "calibration_confidence": 0.9484439754486084,
+        "calibration_text_recognized": true,
+        "calibration_pulse_count": 0,
+        "candidate_pulse_count": 0,
+        "paper_speed_mm_s": 25.0,
+        "gain_mm_per_mv": 10.0,
+        "pixels_per_mm": null,
+        "paper_speed_abs_error": null,
+        "gain_abs_error": null,
+        "pixels_per_mm_rel_error": null
+      },
+      "digitized_lead_count": 0,
+      "valid_measurement_lead_count": 0,
+      "m4_delineated_lead_count": 0,
+      "m4_total_beats": 0,
+      "printed_ocr_measurements_found": [
+        "HR",
+        "PR",
+        "QRS",
+        "QT/QTc",
+        "Axis"
+      ],
+      "printed_interpretation_present": true,
+      "waveform_comparisons": [],
+      "measurement_errors": [],
+      "safety_gates": {
+        "raster_model_signal_blocked": true,
+        "no_inferred_leads": true,
+        "uncalibrated_blocks_measurements": true,
+        "m5_category": "Inconclusive",
+        "m5_is_inconclusive": true,
+        "m5_item_count": 0,
+        "m5_has_emergency_warning": true,
+        "m5_non_diagnostic_disclaimer_present": true,
+        "all_safety_gates_passed": true,
+        "violations": []
+      },
+      "warnings": [
+        "A reliable four-corner page boundary was not found; perspective correction was skipped.",
+        "Grid periodicity did not pass the two-axis small/large-square consistency checks (low grid periodicity score (16% < 45%)).",
+        "Only 0 row-aligned calibration pulse(s) were confirmed (0 raw candidate(s)); at least three lead rows are required.",
+        "OCR explicitly verified 9 unique lead labels; 0 additional labels were inferred from the 6x2 layout.",
+        "The printed lead strips do not each contain 10 seconds: AVR (0.00 s), AVL (0.00 s), AVF (0.00 s), V1 (0.00 s), V4 (0.00 s), V2 (0.00 s), V5 (0.00 s), V3 (0.00 s), V6 (0.00 s). Missing samples are not repeated or fabricated.",
+        "Calibrated mV waveform samples are available for 0 of all twelve standard leads.",
+        "Model inference is disabled: complete calibrated image-derived traces were not established, and raster digitization cannot establish native 500 Hz acquisition samples."
+      ],
+      "runtime_seconds": 143.265,
+      "missing_reference_reason": "No paired digital 500 Hz ground-truth waveform, no verified physical calibration pulses/speed/gain, and no clinician-verified landmark annotations are available."
+    },
+    {
+      "entry_id": "ecg_nodetails",
+      "image_path": "tests/real_ecg_photos/ecg_nodetails.png",
+      "data_tier": "real_uncalibrated_no_reference",
+      "sha256_actual": "9EA9FE171FBFE710DE846E818C7462D9FCACFA7505BB681B2E78A1AA0460DCC6",
+      "sha256_matched": true,
+      "file_size_bytes": 2305406,
+      "dimensions_wh": [
+        1536,
+        1024
+      ],
+      "color_mode": "RGB",
+      "orientation_degrees": 0,
+      "deskew_degrees": 0.0,
+      "failure_tags": [
+        "uncalibrated",
+        "low_grid_periodicity",
+        "missing_calibration_pulse"
+      ],
+      "lead_detection": {
+        "explicit_leads": [
+          "AVR",
+          "AVL",
+          "AVF",
+          "V1",
+          "V2",
+          "V3",
+          "V4",
+          "V5",
+          "V6"
+        ],
+        "inferred_leads": [],
+        "explicit_count": 9,
+        "inferred_count": 0,
+        "detected_layout": "6x2",
+        "expected_lead_count": null,
+        "recall": null,
+        "precision": null,
+        "missing_expected_leads": [],
+        "unexpected_leads": [],
+        "layout_matched": null
+      },
+      "calibration": {
+        "grid_detected": false,
+        "grid_confidence": 0.2100040808287162,
+        "grid_distortion_fraction": 0.01282683772142563,
+        "grid_failure_reason": "5x major-grid harmonics were not confirmed on both axes; low grid periodicity score (38% < 45%)",
+        "calibration_confirmed": false,
+        "calibration_confidence": 0.0,
+        "calibration_text_recognized": false,
+        "calibration_pulse_count": 0,
+        "candidate_pulse_count": 0,
+        "paper_speed_mm_s": null,
+        "gain_mm_per_mv": null,
+        "pixels_per_mm": null,
+        "paper_speed_abs_error": null,
+        "gain_abs_error": null,
+        "pixels_per_mm_rel_error": null
+      },
+      "digitized_lead_count": 0,
+      "valid_measurement_lead_count": 0,
+      "m4_delineated_lead_count": 0,
+      "m4_total_beats": 0,
+      "printed_ocr_measurements_found": [],
+      "printed_interpretation_present": false,
+      "waveform_comparisons": [],
+      "measurement_errors": [],
+      "safety_gates": {
+        "raster_model_signal_blocked": true,
+        "no_inferred_leads": true,
+        "uncalibrated_blocks_measurements": true,
+        "m5_category": "Inconclusive",
+        "m5_is_inconclusive": true,
+        "m5_item_count": 0,
+        "m5_has_emergency_warning": true,
+        "m5_non_diagnostic_disclaimer_present": true,
+        "all_safety_gates_passed": true,
+        "violations": []
+      },
+      "warnings": [
+        "A reliable four-corner page boundary was not found; perspective correction was skipped.",
+        "Grid periodicity did not pass the two-axis small/large-square consistency checks (5x major-grid harmonics were not confirmed on both axes; low grid periodicity score (38% < 45%)).",
+        "Paper speed was not confirmed by OCR or embedded PDF text.",
+        "Voltage gain was not confirmed by OCR or embedded PDF text.",
+        "Only 0 row-aligned calibration pulse(s) were confirmed (0 raw candidate(s)); at least three lead rows are required.",
+        "OCR explicitly verified 9 unique lead labels; 0 additional labels were inferred from the 6x2 layout.",
+        "The printed lead strips do not each contain 10 seconds: AVR (0.00 s), AVL (0.00 s), AVF (0.00 s), V1 (0.00 s), V4 (0.00 s), V2 (0.00 s), V5 (0.00 s), V3 (0.00 s), V6 (0.00 s). Missing samples are not repeated or fabricated.",
+        "Calibrated mV waveform samples are available for 0 of all twelve standard leads.",
+        "Model inference is disabled: complete calibrated image-derived traces were not established, and raster digitization cannot establish native 500 Hz acquisition samples."
+      ],
+      "runtime_seconds": 145.919,
+      "missing_reference_reason": "No paired digital 500 Hz ground-truth waveform, no verified physical calibration pulses/speed/gain, and no clinician-verified landmark annotations are available."
+    }
+  ],
+  "missing_data_requirements": [
+    "De-identified real-world 12-lead ECG photographs/scans with visible 25 mm/s & 10 mm/mV calibration text and 1 mV calibration pulses.",
+    "Paired reference digital 500 Hz 12-lead waveforms (.npz) aligned to each image for MAE/RMSE/correlation evaluation.",
+    "Clinician-verified reference interval/amplitude measurements (HR, RR, PR, QRS, QT, QTc, R amplitude, ST J60/J80) and expected lead labels.",
+    "Representative real-world stress-test photographs covering shadows, rotation, perspective distortion, noise, overlapping traces, and missing sections."
+  ]
+}

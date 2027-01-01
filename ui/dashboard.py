@@ -38,6 +38,11 @@ from ui.risk_assessment import (
     build_risk_assessment,
     RELIABILITY_CAUTION_BOUNDARY,
 )
+from ui.clinical_knowledge import (
+    ClinicalKnowledgeSummary,
+    FRIENDLY_MODEL_NAMES,
+    build_clinical_knowledge_summary,
+)
 from ui.report_serialization import serialize_research_report
 from ui.ecg_image_loader import (
     ECGImagePage,
@@ -1188,12 +1193,7 @@ def _assessment_status_text(assessment: dict[str, Any]) -> str:
     return "Inconclusive · insufficient data"
 
 
-_FRIENDLY_MODEL_NAMES: dict[str, str] = {
-    "cnn": "1D CNN",
-    "random_forest": "Random Forest",
-    "xgboost": "Baseline XGBoost",
-    "reliability_guided_xgboost_full": "Reliability-Guided XGBoost",
-}
+_FRIENDLY_MODEL_NAMES: dict[str, str] = FRIENDLY_MODEL_NAMES
 
 
 def _friendly_model_name(model_key: str) -> str:
@@ -1235,12 +1235,100 @@ def _reported_ecg_interpretation_text(printed_report: Any) -> str | None:
     return text or None
 
 
-def _render_clinical_findings(analysis: ECGAnalysis | None) -> None:
+def _waveform_context_for_knowledge(
+    waveform_valid_lead_count: int | None,
+) -> tuple[bool, int]:
+    if waveform_valid_lead_count is not None:
+        count = max(0, int(waveform_valid_lead_count))
+        return count > 0, count
+    img_proc = st.session_state.get("ecg_image_processing")
+    if (
+        img_proc is not None
+        and hasattr(img_proc, "inspection")
+        and hasattr(img_proc, "reconstruction")
+    ):
+        try:
+            lw_summary = analyze_lead_wise_image_processing(img_proc)
+            count = max(0, int(lw_summary.valid_lead_count))
+            return count > 0, count
+        except Exception:
+            LOGGER.debug("Lead-wise image summary unavailable for clinical knowledge context.", exc_info=True)
+    return False, 0
+
+
+def _render_clinical_knowledge_section(
+    summary: ClinicalKnowledgeSummary,
+    *,
+    detailed: bool,
+) -> None:
+    if not detailed:
+        st.caption(f"**What this means:** {summary.summary_message}")
+        st.caption(f"**Urgency:** {summary.urgency_guidance}")
+        st.caption(f"**Emergency signs:** {summary.emergency_warning}")
+        return
+
+    with st.container(border=True, key="clinical_knowledge_guidance"):
+        st.subheader("What does this mean?", anchor=False)
+        st.write(summary.summary_message)
+        if summary.waveform_findings_note:
+            st.caption(summary.waveform_findings_note)
+
+        if summary.items:
+            for item in summary.items:
+                st.markdown(f"**{item.title}**")
+                st.caption(item.evidence_summary)
+                st.write(item.plain_language_explanation)
+                st.caption(f"ECG pattern scope: {item.ecg_pattern_overview}")
+                st.markdown(
+                    f"**Possible clinical significance:** {item.possible_clinical_significance}"
+                )
+                investigations_md = "\n".join(
+                    f"- {step}" for step in item.suggested_investigations
+                )
+                st.markdown(
+                    "**Suggested follow-up investigations (as clinically appropriate):**\n"
+                    + investigations_md
+                )
+                st.markdown(f"**Specialist consultation:** {item.specialist_consultation}")
+                st.caption(f"Urgency: {item.urgency_guidance}")
+                st.caption(item.non_diagnostic_note)
+        else:
+            st.markdown(f"**Recommended medical follow-up:** {summary.specialist_summary}")
+
+        st.markdown(f"**Urgency guidance:** {summary.urgency_guidance}")
+        st.markdown("**Important precautions and emergency warning signs**")
+        st.warning(summary.emergency_warning)
+        warning_lines = "\n".join(
+            f"- {sign}" for sign in summary.emergency_warning_signs
+        )
+        st.markdown(warning_lines)
+        st.caption(summary.evidence_distinction_note)
+        st.caption(summary.non_diagnostic_disclaimer)
+
+
+def _render_clinical_findings(
+    analysis: ECGAnalysis | None,
+    *,
+    show_detailed_guidance: bool = False,
+    waveform_valid_lead_count: int | None = None,
+) -> None:
     assessment = _session_clinical_assessment(analysis)
     category = assessment["category"]
     patterns = assessment["detected_patterns"]
     conflicts = assessment.get("conflicting_classes", [])
     low_leads = assessment.get("reliability", {}).get("low_quality_leads", [])
+    reported_findings = _reported_ecg_interpretation_text(
+        st.session_state.get("ecg_printed_report")
+    )
+    waveform_available, valid_lead_count = _waveform_context_for_knowledge(
+        waveform_valid_lead_count
+    )
+    knowledge_summary = build_clinical_knowledge_summary(
+        assessment,
+        waveform_findings_available=waveform_available,
+        waveform_valid_lead_count=valid_lead_count,
+        printed_report_available=reported_findings is not None,
+    )
 
     with st.container(border=True, key="clinical_findings"):
         st.subheader("Disease / abnormality status", anchor=False)
@@ -1333,9 +1421,6 @@ def _render_clinical_findings(analysis: ECGAnalysis | None) -> None:
                     "probabilities are not shown."
                 )
 
-        reported_findings = _reported_ecg_interpretation_text(
-            st.session_state.get("ecg_printed_report")
-        )
         if reported_findings is not None:
             st.markdown("**Reported ECG Findings**")
             st.write(reported_findings)
@@ -1348,10 +1433,15 @@ def _render_clinical_findings(analysis: ECGAnalysis | None) -> None:
             else "Not indicated by this research result"
         )
         st.markdown(f"**Medical review:** {review_text}")
+        if not show_detailed_guidance:
+            _render_clinical_knowledge_section(knowledge_summary, detailed=False)
         st.caption(
             "Research-only pattern flags, not diagnoses or medical clearance. "
             "Model scores are not calibrated and are not shown."
         )
+
+    if show_detailed_guidance:
+        _render_clinical_knowledge_section(knowledge_summary, detailed=True)
 
 
 def _render_metric_cards(
@@ -2011,8 +2101,9 @@ def _render_lead_wise_image_analysis(
 def _render_image_clinical_summary(
     printed_report: PrintedECGReport | None,
     analysis: ECGAnalysis | None,
-) -> None:
+) -> int | None:
     record_name = str(st.session_state.get("analysis_record_name", "Uploaded ECG image"))
+    valid_lead_count: int | None = None
     st.header("Clinical Review Summary", icon=":material/health_and_safety:")
     with st.container(border=True, key="image_clinical_review_summary"):
         st.subheader(record_name, anchor=False)
@@ -2031,6 +2122,7 @@ def _render_image_clinical_summary(
                 and hasattr(img_proc_summary, "reconstruction")
             ):
                 lw_summary = analyze_lead_wise_image_processing(img_proc_summary)
+                valid_lead_count = lw_summary.valid_lead_count
                 st.caption(
                     f"Image-derived per-lead waveform measurements: "
                     f"{lw_summary.valid_lead_count} / 12 leads available "
@@ -2100,6 +2192,7 @@ def _render_image_clinical_summary(
         args=("Signal Quality",),
         width="stretch",
     )
+    return valid_lead_count
 
 def _render_doctor_dashboard(
     analysis: ECGAnalysis | None,
@@ -2506,17 +2599,21 @@ def _render_doctor_dashboard(
                 else None
             ),
         )
+        image_valid_lead_count: int | None = None
         if not pkg_rendered:
             if img_proc.reconstruction.signal is None:
                 st.error(
                     img_proc.reconstruction.reason
                     or "The reconstructed signal did not meet the model input contract."
                 )
-            _render_image_clinical_summary(
+            image_valid_lead_count = _render_image_clinical_summary(
                 printed_report,
                 active_analysis,
             )
-        _render_clinical_findings(active_analysis)
+        _render_clinical_findings(
+            active_analysis,
+            waveform_valid_lead_count=image_valid_lead_count,
+        )
     elif active_analysis is not None:
         _render_overall_reliability(active_analysis)
         with st.container(border=True, key="dashboard_clinical_summary"):
@@ -3378,11 +3475,15 @@ def _render_clinical_summary(
 ) -> None:
     img_proc: ECGImagePageProcessing | None = st.session_state.get("ecg_image_processing")
     if img_proc is not None:
-        _render_image_clinical_summary(
+        image_valid_lead_count = _render_image_clinical_summary(
             st.session_state.get("ecg_printed_report"),
             analysis,
         )
-        _render_clinical_findings(analysis)
+        _render_clinical_findings(
+            analysis,
+            show_detailed_guidance=True,
+            waveform_valid_lead_count=image_valid_lead_count,
+        )
         return
 
     _page_header(
@@ -3393,14 +3494,14 @@ def _render_clinical_summary(
     if analysis is None:
         _render_empty_analysis_state()
         _render_clinical_summary_metrics(None)
-        _render_clinical_findings(None)
+        _render_clinical_findings(None, show_detailed_guidance=True)
         return
 
     with st.container(border=True, key="risk_assessment_summary"):
         st.subheader(st.session_state.get("analysis_record_name", "ECG record"), anchor=False)
         st.caption(f"Analysis date: {_analysis_time_label()}")
         _render_clinical_summary_metrics(analysis)
-    _render_clinical_findings(analysis)
+    _render_clinical_findings(analysis, show_detailed_guidance=True)
     _render_hybrid_measurements(
         st.session_state.get("ecg_printed_report"),
         _waveform_measurements_from_analysis(analysis),

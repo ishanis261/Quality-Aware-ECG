@@ -2409,8 +2409,9 @@ def _ocr_metadata_bands(image: np.ndarray) -> list[OCRSpan]:
         ("metadata-middle-upper", int(height * 0.20), int(height * 0.50)),
     )
     spans: list[OCRSpan] = []
-    max_tile_w = 1100
-    tile_step = 880
+    # Fit standard <=1620px landscape ECG pages in one pass instead of two overlapping tiles.
+    max_tile_w = 1620
+    tile_step = 1320
     ink_tile_cache: dict[tuple[str, int], bool] = {}
 
     def _run_band(source: str, y0: int, y1: int, *, mode: str) -> list[OCRSpan]:

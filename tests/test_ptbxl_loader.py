@@ -225,24 +225,32 @@ class PTBXLLoaderTests(unittest.TestCase):
                 *app.subheader,
                 *app.caption,
                 *app.markdown,
-                *app.dataframe,
             )
         ).lower()
-        disclaimer_stripped_text = visible_text.replace(
-            "not disease probability or model confidence", ""
-        ).replace(
-            "not diagnostic confidence or disease probability", ""
+        disclaimer_stripped_text = (
+            visible_text.replace("not disease probability or model confidence", "")
+            .replace("not diagnostic confidence or disease probability", "")
+            .replace("raw uncalibrated probabilities are not shown.", "")
         )
+        # Phase 10B intentionally exposes friendly model names only inside the
+        # collapsed "Per-model threshold results" expander (no raw probabilities
+        # or internal snake_case model keys anywhere on the Dashboard).
         for hidden_value in (
             "1d cnn",
             "random forest",
             "xgboost",
+            "random_forest",
+            "reliability_guided_xgboost_full",
             "classification",
             "model outputs",
         ):
             self.assertNotIn(hidden_value, visible_text)
         self.assertNotIn("probability", disclaimer_stripped_text)
-        self.assertNotIn("probabilities", visible_text)
+        self.assertNotIn("probabilities", disclaimer_stripped_text)
+        self.assertIn(
+            "Per-model threshold results",
+            [exp.label for exp in app.expander],
+        )
         app.sidebar.radio(key="dashboard_navigation").set_value("Clinical Summary")
         app.run()
         self.assertFalse(app.exception, [item.message for item in app.exception])
