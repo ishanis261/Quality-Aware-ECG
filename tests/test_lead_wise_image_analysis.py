@@ -17,6 +17,7 @@ from ui.ecg_image_loader import (
     ReconstructionResult,
     process_ecg_image_page,
 )
+from ui.ecg_image_processing import DigitizationResult
 from ui.ecg_printed_report import PrintedECGReport, PrintedOCRField, printed_report_as_dict
 from ui.lead_wise_image_analysis import (
     IMAGE_DERIVED_PROVENANCE,
@@ -26,6 +27,8 @@ from ui.lead_wise_image_analysis import (
     analyze_lead_wise_image_processing,
     lead_wise_analysis_as_dict,
     lead_wise_table_frame,
+    m4_delineation_beat_frame,
+    m4_delineation_table_frame,
 )
 
 
@@ -82,6 +85,33 @@ def _make_processing(
         lead_durations=durations,
         lead_trace_confidences={lead: 0.98 for lead in lead_waveforms},
         lead_missing_segments=lead_missing_segments or {},
+        lead_digitizations={
+            lead: DigitizationResult(
+                signal_mv=np.asarray(waveform, dtype=np.float64),
+                pixel_coverage=0.98,
+                duration_seconds=durations[lead],
+                missing_segments_seconds=tuple((lead_missing_segments or {}).get(lead, ())),
+                warning=None,
+                extraction_confidence=0.98,
+                sampling_rate_hz=fs,
+                pixels_per_mm=pixels_per_mm,
+                paper_speed_mm_s=paper_speed_mm_s,
+                gain_mm_per_mv=gain_mm_per_mv,
+                calibration_confidence=0.98 if calibration_confirmed else None,
+                calibration_status=(
+                    "calibrated"
+                    if calibration_confirmed
+                    and pixels_per_mm is not None
+                    and paper_speed_mm_s is not None
+                    and gain_mm_per_mv is not None
+                    else "unavailable"
+                ),
+                processing_status=(
+                    "partial" if np.isnan(np.asarray(waveform)).any() else "success"
+                ),
+            )
+            for lead, waveform in lead_waveforms.items()
+        },
     )
     return ECGImagePageProcessing(
         inspection=inspection,
@@ -110,6 +140,14 @@ class LeadWiseImageAnalysisTests(unittest.TestCase):
         self.assertEqual(result.digitized_lead_count, 0)
         self.assertEqual(result.provenance, IMAGE_DERIVED_PROVENANCE)
         self.assertTrue(result.research_only)
+        self.assertIsNotNone(result.waveform_delineation)
+        self.assertEqual(result.waveform_delineation.available_lead_count, 0)
+        self.assertTrue(
+            all(
+                item.status == "unavailable" and item.reason
+                for item in result.waveform_delineation.leads
+            )
+        )
 
         for item in result.leads:
             self.assertEqual(item.measurement_status, "unavailable")
@@ -157,6 +195,23 @@ class LeadWiseImageAnalysisTests(unittest.TestCase):
         self.assertIn("P", ii.landmark_statuses)
         self.assertIn("R", ii.landmark_statuses)
         self.assertTrue(len(ii.beat_measurements) >= 5)
+        self.assertIsNotNone(result.waveform_delineation)
+        m4_ii = next(
+            item for item in result.waveform_delineation.leads if item.lead == "II"
+        )
+        self.assertEqual(m4_ii.calibration_status, "calibrated")
+        self.assertEqual(m4_ii.sampling_rate_hz, 500.0)
+        self.assertGreater(m4_ii.beat_count, 0)
+        self.assertEqual(m4_ii.beats[0].lead, "II")
+        m4_summary = m4_delineation_table_frame(result.waveform_delineation)
+        self.assertEqual(len(m4_summary), 12)
+        lead_i_row = m4_summary.loc[m4_summary["Lead"] == "I"].iloc[0]
+        self.assertEqual(lead_i_row["PR median (ms)"], "Unavailable")
+        self.assertEqual(lead_i_row["QTc Bazett median (ms)"], "Unavailable")
+        self.assertIn("ST J+60 median (mV, research estimate)", m4_summary.columns)
+        m4_beats = m4_delineation_beat_frame(m4_ii)
+        self.assertIn("P onset sample", m4_beats.columns)
+        self.assertIn("QRS offset / J time (s)", m4_beats.columns)
 
         # Unprovided leads must remain strictly unavailable (no cross-lead fabrication).
         for lead in MODEL_LEADS:
@@ -183,6 +238,16 @@ class LeadWiseImageAnalysisTests(unittest.TestCase):
         self.assertIn("nan", (ii.reason or "").lower())
         self.assertIsNone(ii.heart_rate_bpm)
         self.assertIsNone(ii.pr_interval_ms)
+        self.assertIsNotNone(result.waveform_delineation)
+        m4_ii = next(
+            item for item in result.waveform_delineation.leads if item.lead == "II"
+        )
+        self.assertGreater(m4_ii.beat_count, 0)
+        self.assertEqual(m4_ii.missing_segments_seconds, ((2.0, 2.24),))
+        self.assertTrue(
+            any(beat.segment_number == 2 for beat in m4_ii.beats),
+            "A usable finite run after the gap should still produce independent beats.",
+        )
 
     def test_d_short_lead_strip_withholds_unsupported_measurements(self) -> None:
         short_strip = _synthetic_calibrated_ecg_strip(duration_seconds=1.0, fs=500.0, bpm=75.0)
@@ -249,9 +314,16 @@ class LeadWiseImageAnalysisTests(unittest.TestCase):
         app.run()
         self.assertFalse(app.exception, [item.message for item in app.exception])
         self.assertIn("Image-Derived Lead-Wise Analysis", [h.value for h in app.subheader])
+        self.assertIn(
+            "**M4 PQRST delineation and interval estimates**",
+            [markdown.value for markdown in app.markdown],
+        )
         self.assertTrue(
             any(LEAD_WISE_DISCLAIMER in c.value for c in app.caption),
             "Required disclaimer caption missing",
         )
+        captions = "\n".join(item.value for item in app.caption)
+        self.assertIn("J+60/J+80 values are ST research estimates", captions)
+        self.assertIn("not a landmark probability", captions)
         self.assertNotIn("ecg_analysis", app.session_state)
         self.assertNotIn("ecg_predictions", app.session_state)

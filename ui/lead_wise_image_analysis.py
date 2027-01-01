@@ -20,6 +20,13 @@ import numpy as np
 import pandas as pd
 
 from deployment.inference_pipeline import MODEL_LEADS
+from src.multilead_delineation import (
+    LeadDelineationInput,
+    LeadDelineationResult,
+    MultiLeadDelineationResult,
+    delineate_all_leads,
+    delineation_as_dict,
+)
 from ui.ecg_image_loader import ECGImagePageProcessing
 from ui.single_lead_measurements import (
     SingleLeadBeatMeasurement,
@@ -105,6 +112,7 @@ class LeadWiseImageAnalysis:
     provenance: str = IMAGE_DERIVED_PROVENANCE
     research_only: bool = True
     disclaimer: str = LEAD_WISE_DISCLAIMER
+    waveform_delineation: MultiLeadDelineationResult | None = None
 
     @property
     def valid_lead_count(self) -> int:
@@ -289,6 +297,40 @@ def analyze_lead_wise_image_processing(
     min_samples = int(round(max(minimum_duration_seconds, MIN_DURATION_SECONDS) * sampling_rate_hz))
     image_block = _image_level_block_reason(processing)
     recon = processing.reconstruction
+    delineation_inputs: dict[str, LeadDelineationInput] = {}
+    for lead in MODEL_LEADS:
+        digitization = recon.lead_digitizations.get(lead)
+        if digitization is None:
+            continue
+        region_lead = digitization.region.lead if digitization.region is not None else lead
+        delineation_inputs[lead] = LeadDelineationInput(
+            lead=lead,
+            signal_mv=(
+                np.asarray(digitization.signal_mv, dtype=np.float64)
+                if digitization.signal_mv is not None
+                else None
+            ),
+            sampling_rate_hz=digitization.sampling_rate_hz,
+            pixels_per_mm=digitization.pixels_per_mm,
+            paper_speed_mm_s=digitization.paper_speed_mm_s,
+            gain_mm_per_mv=digitization.gain_mm_per_mv,
+            calibration_confidence=digitization.calibration_confidence,
+            calibration_status=digitization.calibration_status,
+            calibration_confirmed=processing.inspection.calibration_confirmed,
+            extraction_confidence=digitization.extraction_confidence,
+            processing_status=(
+                "failed" if region_lead != lead else digitization.processing_status
+            ),
+            pixel_coverage=digitization.pixel_coverage,
+            duration_seconds=digitization.duration_seconds,
+            missing_segments_seconds=digitization.missing_segments_seconds,
+            warning=(
+                f"M3 digitization lead identity '{region_lead}' does not match '{lead}'."
+                if region_lead != lead
+                else digitization.warning
+            ),
+        )
+    waveform_delineation = delineate_all_leads(delineation_inputs)
     results: list[LeadWiseMeasurementResult] = []
 
     for lead in MODEL_LEADS:
@@ -504,6 +546,7 @@ def analyze_lead_wise_image_processing(
     return LeadWiseImageAnalysis(
         leads=tuple(results),
         sampling_rate_hz=float(sampling_rate_hz),
+        waveform_delineation=waveform_delineation,
     )
 
 
@@ -545,6 +588,114 @@ def lead_wise_beat_frame(item: LeadWiseMeasurementResult) -> pd.DataFrame:
     return measurements_to_frame(item.beat_measurements)
 
 
+def m4_delineation_table_frame(
+    result: MultiLeadDelineationResult | None,
+) -> pd.DataFrame:
+    """Build the canonical 12-row M4 summary table."""
+    if result is None:
+        return pd.DataFrame()
+
+    def display_value(value: Any) -> Any:
+        if value is None:
+            return "Unavailable"
+        try:
+            return value if np.isfinite(float(value)) else "Unavailable"
+        except (TypeError, ValueError, OverflowError):
+            return "Unavailable"
+
+    rows = []
+    for item in result.leads:
+        values = item.summary_intervals_ms
+        st_values = item.summary_st_measurements_mv
+        counts = item.measurement_counts
+        rows.append(
+            {
+                "Lead": DISPLAY_LEAD_NAMES.get(item.lead, item.lead),
+                "Status": item.status,
+                "Calibration": item.calibration_status,
+                "Sampling rate (Hz)": display_value(item.sampling_rate_hz),
+                "Trace confidence": display_value(item.extraction_confidence),
+                "Beats": item.beat_count,
+                "PR median (ms)": display_value(values.get("pr_interval_ms")),
+                "QRS median (ms)": display_value(values.get("qrs_duration_ms")),
+                "QT median (ms)": display_value(values.get("qt_interval_ms")),
+                "QTc Bazett median (ms)": display_value(values.get("qtc_bazett_ms")),
+                "QTc Fridericia median (ms)": display_value(values.get("qtc_fridericia_ms")),
+                "ST J+60 median (mV, research estimate)": display_value(
+                    st_values.get("st_j60_mv")
+                ),
+                "ST J+80 median (mV, research estimate)": display_value(
+                    st_values.get("st_j80_mv")
+                ),
+                "J+60 estimate count": counts.get("st_j60_mv", 0),
+                "J+80 estimate count": counts.get("st_j80_mv", 0),
+                "Unavailable reason": item.reason,
+            }
+        )
+    return pd.DataFrame(rows)
+
+
+def m4_delineation_beat_frame(item: LeadDelineationResult) -> pd.DataFrame:
+    """Expose original sample indices, times, interval statuses, and reasons."""
+    rows = []
+
+    def display_value(value: Any) -> Any:
+        if value is None:
+            return "Unavailable"
+        try:
+            return value if np.isfinite(float(value)) else "Unavailable"
+        except (TypeError, ValueError, OverflowError):
+            return "Unavailable"
+
+    landmark_labels = (
+        ("p_onset", "P onset"),
+        ("p_peak", "P peak"),
+        ("p_offset", "P offset"),
+        ("q_peak", "Q peak"),
+        ("r_peak", "R peak"),
+        ("s_peak", "S peak"),
+        ("qrs_onset", "QRS onset"),
+        ("qrs_offset", "QRS offset / J"),
+        ("st_start", "ST start (J)"),
+        ("st_end", "ST end (T onset)"),
+        ("t_onset", "T onset"),
+        ("t_peak", "T peak"),
+        ("t_offset", "T offset"),
+    )
+    for beat in item.beats:
+        row: dict[str, Any] = {
+            "Beat": beat.beat_number,
+            "Finite run": beat.segment_number,
+            "Beat status": beat.beat_status,
+            "Trace confidence": beat.trace_extraction_confidence,
+        }
+        for key, label in landmark_labels:
+            row[f"{label} sample"] = display_value(beat.sample_indices.get(key))
+            row[f"{label} time (s)"] = display_value(beat.timestamps_seconds.get(key))
+        for key in (
+            "pr_interval_ms",
+            "qrs_duration_ms",
+            "qt_interval_ms",
+            "qtc_bazett_ms",
+            "qtc_fridericia_ms",
+            "rr_interval_ms",
+        ):
+            row[key.replace("_", " ")] = display_value(beat.intervals_ms.get(key))
+            row[f"{key.replace('_', ' ')} status"] = beat.measurement_statuses.get(key)
+        row["ST J+60 (mV, research estimate)"] = display_value(
+            beat.st_measurements_mv.get("st_j60_mv")
+        )
+        row["ST J+80 (mV, research estimate)"] = display_value(
+            beat.st_measurements_mv.get("st_j80_mv")
+        )
+        row["ST segment status"] = beat.measurement_statuses.get("st_segment")
+        row["Unavailable reasons"] = "; ".join(
+            f"{name}: {reason}" for name, reason in beat.unavailable_reasons.items()
+        )
+        rows.append(row)
+    return pd.DataFrame(rows)
+
+
 def lead_wise_analysis_as_dict(analysis: LeadWiseImageAnalysis) -> dict[str, Any]:
     """Serialize lead-wise analysis with explicit provenance for audit/reports."""
     return {
@@ -554,6 +705,11 @@ def lead_wise_analysis_as_dict(analysis: LeadWiseImageAnalysis) -> dict[str, Any
         "sampling_rate_hz": analysis.sampling_rate_hz,
         "valid_lead_count": analysis.valid_lead_count,
         "digitized_lead_count": analysis.digitized_lead_count,
+        "waveform_delineation": (
+            delineation_as_dict(analysis.waveform_delineation)
+            if analysis.waveform_delineation is not None
+            else None
+        ),
         "leads": [
             {
                 "lead": item.display_name,

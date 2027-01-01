@@ -33,8 +33,10 @@ DEFAULT_PLOT_PATH = PROJECT_ROOT / "outputs" / "plots" / "ecg_interval_measureme
 
 BOUNDARY_KEYS = {
     "p_onset": "ECG_P_Onsets",
+    "p_offset": "ECG_P_Offsets",
     "qrs_onset": "ECG_R_Onsets",
     "qrs_offset": "ECG_R_Offsets",
+    "t_onset": "ECG_T_Onsets",
     "t_offset": "ECG_T_Offsets",
 }
 INTERVAL_COLUMNS = {
@@ -45,7 +47,14 @@ INTERVAL_COLUMNS = {
     "QTc (Bazett)": "qtc_bazett_ms",
     "QTc (Fridericia)": "qtc_fridericia_ms",
 }
-BOUNDARY_NAMES = ("p_onset", "qrs_onset", "qrs_offset", "t_offset")
+BOUNDARY_NAMES = (
+    "p_onset",
+    "p_offset",
+    "qrs_onset",
+    "qrs_offset",
+    "t_onset",
+    "t_offset",
+)
 PR_LOW_OUTLIER_MAD_MULTIPLIER = 1.5
 QT_MEDIAN_DEVIATION_LIMIT = 0.20
 PER_BEAT_COLUMNS = [
@@ -260,8 +269,10 @@ def _aligned_boundary_samples(
     candidates = candidates[np.isfinite(candidates)]
     windows = {
         "p_onset": (-0.38, -0.07, -0.20),
+        "p_offset": (-0.30, -0.04, -0.10),
         "qrs_onset": (-0.16, 0.015, -0.045),
         "qrs_offset": (0.005, 0.22, 0.07),
+        "t_onset": (0.04, 0.45, 0.18),
         "t_offset": (0.10, 0.72, 0.42),
     }
     low_s, high_s, target_s = windows[boundary_name]
@@ -273,6 +284,9 @@ def _aligned_boundary_samples(
         if boundary_name == "t_offset" and beat_index + 1 < len(r_peaks):
             rr = r_peaks[beat_index + 1] - r_peak
             high = min(high, r_peak + 0.95 * rr)
+        if boundary_name == "t_onset" and beat_index + 1 < len(r_peaks):
+            rr = r_peaks[beat_index + 1] - r_peak
+            high = min(high, r_peak + 0.80 * rr)
         viable = candidates[(candidates >= low) & (candidates <= high)]
         if viable.size:
             nearest = float(viable[np.argmin(np.abs(viable - (r_peak + target_s * fs)))])
@@ -285,8 +299,14 @@ def delineate_boundaries(
     lead_ii: np.ndarray,
     fs: float,
     r_peaks: np.ndarray,
+    *,
+    allow_prominence_fallback: bool = True,
 ) -> dict[str, list[int | None]]:
-    """Match DWT boundaries to R peaks; use prominence proposals for missing beats."""
+    """Match delineator boundaries to R peaks.
+
+    The prominence pass fills missing DWT proposals for legacy callers. M4 can
+    disable it so missing boundaries remain explicitly unavailable.
+    """
     signal = np.asarray(lead_ii, dtype=np.float64)
     if signal.ndim != 1:
         raise ValueError(f"Expected lead II signal to be one-dimensional, got {signal.shape}.")
@@ -301,7 +321,8 @@ def delineate_boundaries(
 
     # The signal is copied so NeuroKit2 cannot alter the stored preprocessed data.
     delineations: list[Mapping[str, Any]] = []
-    for method in ("dwt", "prominence"):
+    methods = ("dwt", "prominence") if allow_prominence_fallback else ("dwt",)
+    for method in methods:
         try:
             _, delineation = nk.ecg_delineate(
                 signal.copy(),
