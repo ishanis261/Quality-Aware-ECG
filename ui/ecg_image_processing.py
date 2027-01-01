@@ -2488,9 +2488,37 @@ def _ocr_label_columns(
     image: np.ndarray,
     calibration_rows: Sequence[PulseDetection] = (),
     layout_rows: Sequence[float] = (),
+    known_spans: Sequence[OCRSpan] = (),
 ) -> list[OCRSpan]:
     height, width = image.shape[:2]
     spans: list[OCRSpan] = []
+    directional_labels = [
+        span
+        for span in known_spans
+        if span.confidence >= 0.72
+        and len(span.text.strip()) >= 3
+        and _normalize_lead_token(
+            span.text, allow_label_zone_aliases=True
+        ) is not None
+    ]
+    if (
+        len(directional_labels) >= 3
+        and sum(
+            (span.box[3] - span.box[1]) > (span.box[2] - span.box[0]) * 1.25
+            for span in directional_labels
+        )
+        > len(directional_labels) / 2
+    ):
+        return spans
+
+    known_leads = {
+        _normalize_lead_token(span.text, allow_label_zone_aliases=True)
+        for span in known_spans
+        if span.confidence >= 0.72
+    } - {None}
+    if set(MODEL_LEADS).issubset(known_leads):
+        return spans
+
     pad = 16
     left_aligned_pulses = bool(
         calibration_rows
@@ -4424,6 +4452,7 @@ def analyze_ecg_image(
             oriented,
             row_pulses,
             layout_rows=ocr_baseline_rows,
+            known_spans=page_spans,
         )
         if min(oriented.shape[:2]) >= 180
         else []
@@ -4496,7 +4525,12 @@ def analyze_ecg_image(
             pulses = tuple(maj_rows)
             if len(hits_pre := _explicit_lead_hits(extra_spans, oriented.shape[1], oriented.shape[0], calibration_rows=row_pulses)) < 12:
                 updated_rows = ocr_baseline_rows or _detect_waveform_row_baselines(oriented, grid.pixels_per_mm)
-                extra_spans = _ocr_label_columns(oriented, row_pulses, layout_rows=updated_rows)
+                extra_spans = _ocr_label_columns(
+                    oriented,
+                    row_pulses,
+                    layout_rows=updated_rows,
+                    known_spans=page_spans,
+                )
                 all_spans = tuple(_merge_same_line_spans(list(page_spans) + list(extra_spans) + list(metadata_spans)))
                 text = " ".join(span.text for span in all_spans)
 

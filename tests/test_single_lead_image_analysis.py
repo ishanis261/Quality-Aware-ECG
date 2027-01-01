@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from pathlib import Path
-from types import SimpleNamespace
 import unittest
 
 import cv2
@@ -11,6 +10,11 @@ import numpy as np
 from PIL import Image
 from streamlit.testing.v1 import AppTest
 
+from ui.ecg_image_loader import (
+    ECGImagePageProcessing,
+    ImageInspection,
+    ReconstructionResult,
+)
 from ui.single_lead_image_analysis import analyze_lead_ii_image, detect_lead_ii_grid
 from ui.single_lead_image_page import render_single_lead_image_page
 
@@ -153,18 +157,26 @@ class SingleLeadImageAnalysisTests(unittest.TestCase):
         self.assertEqual(len(app.toggle), 0)
 
     def test_incomplete_image_dashboard_keeps_image_and_marks_measurements_na(self) -> None:
-        inspection = SimpleNamespace(
+        inspection = ImageInspection(
+            identified_leads=("II", "V1"),
             explicit_leads=("II", "V1"),
             paper_speed_mm_s=25.0,
             gain_mm_per_mv=None,
             calibration_confirmed=False,
+            grid_detected=False,
+            grid_spacing_pixels=(),
+            warnings=(),
+            pixels_per_mm=None,
             calibration_pulse_count=0,
         )
-        reconstruction = SimpleNamespace(
+        reconstruction = ReconstructionResult(
+            signal=None,
+            confidence=None,
+            warnings=(),
             reason="ECG lead-strip layout could not be reliably confirmed.",
             lead_waveforms={},
         )
-        image_processing = SimpleNamespace(
+        image_processing = ECGImagePageProcessing(
             inspection=inspection,
             reconstruction=reconstruction,
             enhanced_image=Image.new("RGB", (320, 180), "white"),
@@ -194,7 +206,11 @@ class SingleLeadImageAnalysisTests(unittest.TestCase):
             )
         )
         self.assertTrue(app.dataframe)
-        self.assertIn("Not available", str(app.dataframe[0].value))
+        self.assertIn("Unavailable", str(app.dataframe[0].value))
+        self.assertNotIn(
+            "Available (research estimate)",
+            str(app.dataframe[0].value),
+        )
 
     def test_single_lead_page_renders_confidence_quality_measurements_and_atypical_gate(self) -> None:
         from io import BytesIO

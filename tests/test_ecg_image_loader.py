@@ -5,6 +5,7 @@ from __future__ import annotations
 from io import BytesIO
 from pathlib import Path
 import unittest
+from unittest.mock import patch
 
 import cv2
 import numpy as np
@@ -33,6 +34,7 @@ from ui.ecg_image_processing import (
     _detect_waveform_row_baselines,
     _estimate_and_deskew,
     _explicit_lead_hits,
+    _ocr_label_columns,
     correct_document_perspective,
     detect_calibration_pulses,
     detect_ecg_grid,
@@ -215,6 +217,56 @@ def _synthetic_3x4_rhythm_image(width: int = 1600, height: int = 1080) -> Image.
 
 
 class ECGImageDocumentTests(unittest.TestCase):
+    def test_confident_page_labels_skip_redundant_label_column_ocr(self) -> None:
+        known_spans = []
+        leads_by_column = (
+            ("I", "II", "III"),
+            ("aVR", "aVL", "aVF"),
+            ("V1", "V2", "V3"),
+            ("V4", "V5", "V6"),
+        )
+        x_centers = (100, 300, 550, 800)
+        y_centers = (200, 400, 600)
+        for x_center, leads in zip(x_centers, leads_by_column):
+            for y_center, lead in zip(y_centers, leads):
+                known_spans.append(
+                    OCRSpan(
+                        lead,
+                        0.9,
+                        (
+                            float(x_center - 20),
+                            float(y_center - 10),
+                            float(x_center + 20),
+                            float(y_center + 10),
+                        ),
+                    )
+                )
+
+        with patch("ui.ecg_image_processing._ocr_engine") as ocr_engine:
+            spans = _ocr_label_columns(
+                np.full((1000, 1000, 3), 255, dtype=np.uint8),
+                known_spans=known_spans,
+            )
+
+        self.assertEqual(spans, [])
+        ocr_engine.assert_not_called()
+
+    def test_sideways_page_labels_skip_misaligned_label_column_ocr(self) -> None:
+        known_spans = [
+            OCRSpan("Lead I", 0.95, (100.0, 100.0, 120.0, 160.0)),
+            OCRSpan("Lead II", 0.95, (300.0, 100.0, 320.0, 160.0)),
+            OCRSpan("Lead III", 0.95, (500.0, 100.0, 520.0, 160.0)),
+        ]
+
+        with patch("ui.ecg_image_processing._ocr_engine") as ocr_engine:
+            spans = _ocr_label_columns(
+                np.full((1000, 1000, 3), 255, dtype=np.uint8),
+                known_spans=known_spans,
+            )
+
+        self.assertEqual(spans, [])
+        ocr_engine.assert_not_called()
+
     def test_printed_measurements_keep_unverified_ocr_provenance(self) -> None:
         spans = [
             OCRSpan("QTc: 430 ms", 0.95, (0, 0, 100, 20)),
